@@ -1,0 +1,2088 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DentaCare Pro v4 — Cabinet Dentaire</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+
+<!-- ══ FIREBASE SDK ══ -->
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
+import { getAuth, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
+import { getFirestore, doc, setDoc, getDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+
+/* ══ REMPLACEZ CES VALEURS PAR VOS PROPRES CLÉS FIREBASE ══ */
+const firebaseConfig = {
+  apiKey:            "AIzaSyDrWnwe0pgn9XVOKu8n12Q41Ei6z3vr2gQ",
+  authDomain:        "dentacare-oran.firebaseapp.com",
+  projectId:         "dentacare-oran",
+  storageBucket:     "dentacare-oran.firebasestorage.app",
+  messagingSenderId: "253455374312",
+  appId:             "1:253455374312:web:141e1c74ac235b86c8365d"
+};
+/* ════════════════════════════════════════════════════════════ */
+
+const app  = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db   = getFirestore(app);
+const provider = new GoogleAuthProvider();
+provider.setCustomParameters({ prompt: 'select_account' });
+
+window._fbAuth     = auth;
+window._fbProvider = provider;
+window._fbSignIn   = () => signInWithPopup(auth, provider).catch(e => {
+  document.getElementById('login-error').textContent = 'Erreur : ' + e.message;
+  document.getElementById('login-error').style.display = 'block';
+});
+window._fbSignOut  = () => signOut(auth);
+
+// Local cache to keep the UI synchronous
+window._dbCache = {};
+
+async function syncFromFirebase(uid) {
+  const collections = ['patients', 'rdvs', 'transactions', 'stocks', 'config', 'ordonnances'];
+  const promises = collections.map(async col => {
+    const docRef = doc(db, 'users', uid, 'data', col);
+    const snap = await getDoc(docRef);
+    window._dbCache[col] = snap.exists() ? snap.data().value : (col === 'config' ? {} : []);
+  });
+  await Promise.all(promises);
+}
+
+async function updateToFirebase(col, value) {
+  if (!auth.currentUser) return;
+  const docRef = doc(db, 'users', auth.currentUser.uid, 'data', col);
+  await setDoc(docRef, { value });
+}
+
+onAuthStateChanged(auth, async user => {
+  if (user) {
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('app-shell').style.display   = 'flex';
+    window._userPrefix = 'dc_' + user.uid + '_';
+    
+    // Sync data before starting app
+    await syncFromFirebase(user.uid);
+    
+    const name = user.displayName || user.email;
+    const initials = name.split(' ').map(w=>w[0]||'').join('').slice(0,2).toUpperCase();
+    document.getElementById('sb-name').textContent = name;
+    document.getElementById('sb-role').textContent = user.email;
+    document.getElementById('sb-av').textContent   = initials;
+    if (user.photoURL) {
+      const av = document.getElementById('sb-av');
+      av.style.backgroundImage = 'url('+user.photoURL+')';
+      av.style.backgroundSize  = 'cover';
+      av.textContent = '';
+    }
+    if (!window._appStarted) {
+      window._appStarted = true;
+      seedIfEmpty();
+      applyConfig();
+      renderDashboard();
+    }
+  } else {
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('app-shell').style.display   = 'none';
+    window._appStarted = false;
+    window._userPrefix = 'dc_';
+    window._dbCache = {};
+  }
+});
+
+// Expose update function to main script
+window._updateToFirebase = updateToFirebase;
+</script>
+
+<style>
+#login-screen{
+  position:fixed;inset:0;background:linear-gradient(135deg,#0F1C2E 0%,#162234 60%,#0D2137 100%);
+  display:flex;align-items:center;justify-content:center;z-index:9999;flex-direction:column;
+}
+.login-card{
+  background:#fff;border-radius:20px;padding:44px 48px;width:100%;max-width:420px;
+  box-shadow:0 24px 64px rgba(0,0,0,.35);text-align:center;position:relative;z-index:1;
+}
+.login-logo{width:56px;height:56px;background:linear-gradient(135deg,#0EA5E9,#0284C7);
+  border-radius:14px;display:flex;align-items:center;justify-content:center;
+  font-size:28px;margin:0 auto 18px;box-shadow:0 8px 20px rgba(14,165,233,.35)}
+.login-title{font-size:24px;font-weight:800;color:#0F172A;letter-spacing:-.5px;margin-bottom:4px}
+.login-sub{font-size:14px;color:#64748B;margin-bottom:28px}
+.login-badge{display:inline-flex;align-items:center;gap:6px;background:#F0FDF4;border:1px solid #BBF7D0;
+  border-radius:20px;padding:5px 14px;font-size:12px;font-weight:600;color:#16A34A;margin-bottom:24px}
+.login-btn{
+  width:100%;padding:13px 20px;border-radius:10px;border:1.5px solid #E2E8F0;
+  background:#fff;font-family:'Plus Jakarta Sans',sans-serif;font-size:14px;font-weight:600;
+  color:#1E293B;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:12px;
+  transition:all .15s;
+}
+.login-btn:hover{background:#F8FAFC;border-color:#CBD5E1;box-shadow:0 4px 12px rgba(0,0,0,.08);transform:translateY(-1px)}
+.login-footer{font-size:11.5px;color:#94A3B8;margin-top:20px;line-height:1.6}
+#login-error{display:none;background:#FEE2E2;color:#DC2626;border-radius:8px;padding:10px 14px;
+  font-size:13px;margin-top:12px;text-align:left}
+.login-bg-dots{position:fixed;inset:0;background-image:radial-gradient(circle,rgba(14,165,233,.07) 1px,transparent 1px);
+  background-size:32px 32px;pointer-events:none;z-index:0}
+</style>
+<style>
+@media print {
+  .sb,.topbar,.btn,.modal-f { display: none !important; }
+  .main { overflow: visible !important; }
+  .content { overflow: visible !important; padding: 0 !important; }
+  body { overflow: visible !important; height: auto !important; }
+  .page { display: flex !important; }
+  .page:not(.active) { display: none !important; }
+}
+</style>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#EEF2F7;--sidebar:#0F1C2E;--sidebar2:#162234;--white:#fff;
+  --primary:#0EA5E9;--primary-dark:#0284C7;--primary-pale:#E0F2FE;
+  --green:#22C55E;--green-pale:#DCFCE7;--red:#EF4444;--red-pale:#FEE2E2;
+  --amber:#F59E0B;--amber-pale:#FEF3C7;--purple:#8B5CF6;--purple-pale:#EDE9FE;
+  --teal:#14B8A6;--teal-pale:#CCFBF1;
+  --text:#0F172A;--text2:#64748B;--border:#DDE3EC;--radius:10px;
+  --shadow:0 1px 3px rgba(0,0,0,.07),0 1px 2px rgba(0,0,0,.04);
+  --shadow-md:0 4px 12px rgba(0,0,0,.08);
+  --shadow-lg:0 10px 30px rgba(0,0,0,.14);
+  --font:'Plus Jakarta Sans',sans-serif;
+  --mono:'JetBrains Mono',monospace;
+}
+body{font-family:var(--font);background:var(--bg);color:var(--text);height:100vh;display:flex;overflow:hidden;font-size:14px;-webkit-font-smoothing:antialiased}
+
+/* SIDEBAR */
+.sb{width:230px;min-width:230px;background:var(--sidebar);display:flex;flex-direction:column;height:100vh;border-right:1px solid rgba(255,255,255,.04)}
+.sb-logo{padding:20px 18px;display:flex;align-items:center;gap:11px;border-bottom:1px solid rgba(255,255,255,.06)}
+.sb-logo-icon{width:38px;height:38px;background:linear-gradient(135deg,var(--primary),#0369A1);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:19px;flex-shrink:0;box-shadow:0 4px 12px rgba(14,165,233,.3)}
+.sb-logo-text{font-size:16px;font-weight:800;color:#fff;letter-spacing:-.3px}
+.sb-logo-sub{font-size:10px;color:#4A6080;font-weight:500;margin-top:1px}
+.sb-nav{flex:1;padding:12px 8px;overflow-y:auto}
+.sb-sec{font-size:9.5px;text-transform:uppercase;letter-spacing:1.8px;color:#3A5070;padding:14px 10px 5px;font-weight:700}
+.sb-item{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:9px;color:rgba(255,255,255,.5);font-size:13px;font-weight:500;cursor:pointer;transition:all .15s;margin-bottom:1px;user-select:none;position:relative}
+.sb-item:hover{background:rgba(255,255,255,.07);color:rgba(255,255,255,.85)}
+.sb-item.active{background:linear-gradient(135deg,rgba(14,165,233,.25),rgba(14,165,233,.15));color:#fff;font-weight:600;border:1px solid rgba(14,165,233,.2)}
+.sb-item.active::before{content:'';position:absolute;left:0;top:25%;bottom:25%;width:3px;background:var(--primary);border-radius:0 3px 3px 0}
+.sb-item .ic{font-size:15px;width:18px;text-align:center;flex-shrink:0}
+.sb-badge{margin-left:auto;background:var(--red);color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:20px;animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.4)}50%{box-shadow:0 0 0 5px rgba(239,68,68,0)}}
+.sb-footer{padding:12px 8px;border-top:1px solid rgba(255,255,255,.06)}
+.sb-user{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:9px;cursor:pointer;transition:background .15s}
+.sb-user:hover{background:rgba(255,255,255,.07)}
+.av{width:32px;height:32px;border-radius:50%;background:var(--primary);display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff;font-weight:700;flex-shrink:0;box-shadow:0 2px 6px rgba(14,165,233,.3)}
+.av.sm{width:28px;height:28px;font-size:11px}
+.sb-uname{font-size:13px;font-weight:600;color:#fff}
+.sb-urole{font-size:11px;color:#4A6080}
+
+/* MAIN */
+.main{flex:1;display:flex;flex-direction:column;overflow:hidden;height:100vh}
+.topbar{background:var(--white);border-bottom:1px solid var(--border);padding:13px 24px;display:flex;align-items:center;gap:12px;flex-shrink:0;box-shadow:var(--shadow)}
+.topbar-title{font-size:18px;font-weight:800;color:var(--text);flex:1;letter-spacing:-.3px}
+.content{flex:1;overflow-y:auto;padding:24px;display:flex;flex-direction:column;gap:20px}
+
+/* PAGES */
+.page{display:none;flex-direction:column;gap:20px}
+.page.active{display:flex}
+
+/* CARDS */
+.card{background:var(--white);border-radius:var(--radius);border:1px solid var(--border);box-shadow:var(--shadow)}
+.card-header{padding:15px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px}
+.card-title{font-size:14.5px;font-weight:700;color:var(--text);flex:1;letter-spacing:-.2px}
+.card-body{padding:0}
+
+/* STAT */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.stat{background:var(--white);border-radius:12px;padding:20px;border:1px solid var(--border);box-shadow:var(--shadow);position:relative;overflow:hidden;transition:transform .15s,box-shadow .15s}
+.stat:hover{transform:translateY(-2px);box-shadow:var(--shadow-md)}
+.stat-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:var(--text2)}
+.stat-num{font-size:26px;font-weight:800;color:var(--text);margin:8px 0 3px;line-height:1;letter-spacing:-.5px;font-family:var(--mono)}
+.stat-sub{font-size:12px;color:var(--text2)}
+.stat-ico{position:absolute;right:16px;top:16px;font-size:28px;opacity:.1}
+.stat-bar{position:absolute;left:0;top:0;bottom:0;width:4px;border-radius:var(--radius) 0 0 var(--radius)}
+
+/* TABLE */
+table{width:100%;border-collapse:collapse}
+thead th{padding:10px 16px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--text2);font-weight:600;background:#F8FAFC;border-bottom:1px solid var(--border)}
+tbody tr{border-bottom:1px solid var(--border);transition:background .12s;cursor:pointer}
+tbody tr:last-child{border-bottom:none}
+tbody tr:hover{background:#F8FAFC}
+td{padding:11px 16px;font-size:13.5px;color:var(--text);vertical-align:middle}
+.td-muted{color:var(--text2);font-size:13px}
+
+/* BADGE */
+.badge{display:inline-flex;align-items:center;gap:3px;padding:3px 9px;border-radius:20px;font-size:11.5px;font-weight:600}
+.b-green{background:var(--green-pale);color:#16A34A}
+.b-red{background:var(--red-pale);color:#DC2626}
+.b-amber{background:var(--amber-pale);color:#D97706}
+.b-blue{background:var(--primary-pale);color:var(--primary-dark)}
+.b-gray{background:#F1F5F9;color:#64748B}
+.b-purple{background:var(--purple-pale);color:var(--purple)}
+.b-teal{background:var(--teal-pale);color:#0F766E}
+
+/* BTN */
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 15px;border-radius:8px;font-family:var(--font);font-size:13px;font-weight:600;cursor:pointer;border:none;transition:all .15s;white-space:nowrap;letter-spacing:-.1px}
+.btn-primary{background:linear-gradient(135deg,var(--primary),var(--primary-dark));color:#fff;box-shadow:0 2px 8px rgba(14,165,233,.3)}
+.btn-primary:hover{background:linear-gradient(135deg,#38BDF8,var(--primary));box-shadow:0 4px 14px rgba(14,165,233,.4);transform:translateY(-1px)}
+.btn-success{background:linear-gradient(135deg,var(--green),#16A34A);color:#fff;box-shadow:0 2px 8px rgba(34,197,94,.25)}
+.btn-success:hover{transform:translateY(-1px)}
+.btn-outline{background:#fff;color:var(--text);border:1.5px solid var(--border)}
+.btn-outline:hover{background:#F8FAFC;border-color:#CBD5E1}
+.btn-ghost{background:transparent;color:var(--text2);border:1.5px solid var(--border);padding:5px 10px;font-size:12px}
+.btn-ghost:hover{background:#F8FAFC;color:var(--text)}
+.btn-danger{background:var(--red-pale);color:var(--red);border:1px solid #FECACA}
+.btn-danger:hover{background:#FECACA}
+.btn-amber{background:var(--amber-pale);color:#92400E;border:1px solid #FDE68A}
+.btn-amber:hover{background:#FDE68A}
+.btn-sm{padding:5px 11px;font-size:12px}
+.btn-icon{width:32px;height:32px;padding:0;justify-content:center;background:#F1F5F9;color:var(--text2);border:1px solid var(--border)}
+.btn-icon:hover{background:var(--border)}
+
+/* FORM */
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:20px}
+.form-group{display:flex;flex-direction:column;gap:5px}
+.full{grid-column:1/-1}
+label{font-size:11px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.8px}
+input,select,textarea{padding:9px 13px;border:1.5px solid var(--border);border-radius:9px;font-family:var(--font);font-size:13.5px;color:var(--text);background:#fff;transition:border-color .15s,box-shadow .15s;outline:none;font-weight:400}
+input:focus,select:focus,textarea:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(14,165,233,.1)}
+textarea{resize:vertical;min-height:70px}
+select{cursor:pointer;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2364748B' d='M6 8L1 3h10z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:34px}
+.search-wrap{display:flex;align-items:center;gap:8px;background:#fff;border:1.5px solid var(--border);border-radius:9px;padding:8px 13px}
+.search-wrap input{border:none;outline:none;box-shadow:none;font-size:13.5px;padding:0;width:220px}
+.search-wrap:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px rgba(14,165,233,.1)}
+
+/* MODAL */
+.overlay{position:fixed;inset:0;background:rgba(10,18,35,.5);backdrop-filter:blur(6px);z-index:100;display:none;align-items:center;justify-content:center;padding:20px}
+.overlay.open{display:flex}
+.modal{background:#fff;border-radius:14px;box-shadow:var(--shadow-lg);width:100%;max-width:580px;max-height:90vh;overflow-y:auto;animation:mi .22s cubic-bezier(.34,1.56,.64,1)}
+.modal-lg{max-width:720px}
+@keyframes mi{from{opacity:0;transform:scale(.94) translateY(10px)}}
+.modal-h{padding:18px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:#fff;z-index:1}
+.modal-title{font-size:16px;font-weight:800;letter-spacing:-.3px}
+.modal-close{width:30px;height:30px;border-radius:50%;background:#F1F5F9;border:none;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;color:var(--text2);transition:background .15s}
+.modal-close:hover{background:var(--border)}
+.modal-f{padding:14px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;position:sticky;bottom:0;background:#fff}
+
+/* AGENDA */
+.agenda-wrap{overflow-x:auto}
+.agenda-grid{display:grid;grid-template-columns:60px repeat(6,1fr);min-width:700px;border-top:1px solid var(--border)}
+.ag-header{background:#F8FAFC;padding:10px 8px;text-align:center;border-right:1px solid var(--border);border-bottom:1px solid var(--border);font-size:11px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.8px}
+.ag-time{padding:0 8px;text-align:right;font-size:11px;color:var(--text2);border-right:1px solid var(--border);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:flex-end;background:#FAFCFE;height:52px}
+.ag-cell{border-right:1px solid var(--border);border-bottom:1px solid var(--border);height:52px;padding:3px;position:relative;cursor:pointer;transition:background .12s}
+.ag-cell:hover{background:#F0F9FF}
+.ag-cell:last-child{border-right:none}
+.ag-event{border-radius:6px;padding:3px 7px;font-size:11px;font-weight:600;height:100%;display:flex;flex-direction:column;justify-content:center;cursor:pointer;transition:opacity .12s}
+.ag-event:hover{opacity:.85}
+.ev-rdv{background:#DBEAFE;color:#1D4ED8;border-left:3px solid #3B82F6}
+.ev-urg{background:var(--red-pale);color:#B91C1C;border-left:3px solid var(--red)}
+.ev-ctrl{background:var(--amber-pale);color:#92400E;border-left:3px solid var(--amber)}
+
+/* PAYMENT SPECIFIC */
+.pay-summary{background:linear-gradient(135deg,#0F172A 0%,#1E293B 100%);border-radius:12px;padding:20px;color:#fff;margin-bottom:4px}
+.pay-summary-title{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:1px;opacity:.6;margin-bottom:6px}
+.pay-summary-amount{font-size:32px;font-weight:700;line-height:1}
+.pay-summary-sub{font-size:12px;opacity:.6;margin-top:4px}
+.pay-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}
+.pay-mini{background:rgba(255,255,255,.1);border-radius:8px;padding:12px;text-align:center}
+.pay-mini-val{font-size:18px;font-weight:700}
+.pay-mini-lab{font-size:10px;opacity:.6;margin-top:2px;text-transform:uppercase;letter-spacing:.5px}
+.pay-timeline{position:relative;padding-left:20px}
+.pay-timeline::before{content:'';position:absolute;left:5px;top:0;bottom:0;width:2px;background:var(--border)}
+.pay-entry{position:relative;padding:10px 0 10px 16px;border-bottom:1px solid #F8FAFC}
+.pay-entry:last-child{border-bottom:none}
+.pay-entry::before{content:'';position:absolute;left:-9px;top:14px;width:10px;height:10px;border-radius:50%;background:var(--green);border:2px solid #fff;box-shadow:0 0 0 2px var(--green)}
+.pay-entry.partiel::before{background:var(--amber)}
+.pay-entry.impaye::before{background:var(--red)}
+.progress-wrap{background:#E2E8F0;border-radius:20px;height:8px;overflow:hidden;margin-top:8px}
+.progress-bar{height:100%;border-radius:20px;transition:width .5s ease;background:linear-gradient(90deg,var(--green),#4ADE80)}
+.progress-bar.warn{background:linear-gradient(90deg,var(--amber),#FCD34D)}
+.progress-bar.danger{background:linear-gradient(90deg,var(--red),#F87171)}
+.solde-card{border-radius:10px;padding:14px 18px;display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.solde-card.green{background:var(--green-pale);border:1px solid #BBF7D0}
+.solde-card.red{background:var(--red-pale);border:1px solid #FECACA}
+.solde-card.amber{background:var(--amber-pale);border:1px solid #FDE68A}
+.patient-balance{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+.bal-positive{color:#16A34A}
+.bal-negative{color:#DC2626}
+.bal-partial{color:#D97706}
+
+/* ODONTOGRAMME */
+.odonto{padding:16px 20px}
+.odonto-row{display:flex;gap:4px;margin:6px 0}
+.tooth{width:42px;height:52px;border-radius:7px;border:1.5px solid var(--border);background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;transition:all .12s;position:relative;flex-shrink:0}
+.tooth:hover{border-color:var(--primary);transform:translateY(-2px);box-shadow:0 4px 8px rgba(14,165,233,.2)}
+.tooth.carie{border-color:var(--red);background:var(--red-pale)}
+.tooth.soigne{border-color:var(--green);background:var(--green-pale)}
+.tooth.extrait{border-color:#CBD5E1;background:#F8FAFC;opacity:.5}
+.tooth.couronne{border-color:var(--amber);background:var(--amber-pale)}
+.tooth.bridge{border-color:var(--purple);background:var(--purple-pale)}
+.tooth-ico{font-size:18px}
+.tooth-n{font-size:9px;color:var(--text2);font-weight:600;margin-top:1px}
+.odonto-legend{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+.leg{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text2)}
+.leg-dot{width:10px;height:10px;border-radius:3px}
+.odonto-sep{text-align:center;font-size:11px;color:var(--text2);font-weight:600;padding:3px 0;border-top:1px dashed var(--border);border-bottom:1px dashed var(--border);margin:4px 0;letter-spacing:1px;text-transform:uppercase}
+
+/* FINANCE ROWS */
+.fin-row{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--border);transition:background .12s}
+.fin-row:last-child{border-bottom:none}
+.fin-row:hover{background:#F8FAFC}
+.fin-acte{flex:1;font-weight:500;font-size:13.5px}
+.fin-pat{color:var(--text2);font-size:13px;width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fin-date{color:var(--text2);font-size:12px;width:80px}
+.fin-amt{font-weight:700;width:100px;text-align:right}
+.fin-cr{color:var(--green)}
+.fin-db{color:var(--red)}
+
+/* ALERTS */
+.alert-item{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--border);transition:background .12s}
+.alert-item:last-child{border-bottom:none}
+.alert-item:hover{background:#F8FAFC}
+
+/* STOCK */
+.stock-progress{height:6px;border-radius:3px;background:#E2E8F0;overflow:hidden;margin-top:4px;width:100px}
+.stock-bar{height:100%;border-radius:3px;transition:width .3s}
+
+/* TOAST */
+.toast{position:fixed;bottom:24px;right:24px;background:var(--sidebar);color:#fff;padding:12px 18px;border-radius:12px;font-size:13px;font-weight:600;z-index:500;box-shadow:0 8px 30px rgba(0,0,0,.25);transform:translateY(80px);opacity:0;transition:all .35s cubic-bezier(.34,1.56,.64,1);display:flex;align-items:center;gap:9px;max-width:360px;border:1px solid rgba(255,255,255,.08)}
+.toast.show{transform:translateY(0);opacity:1}
+
+/* CONFIRM */
+.confirm-box{background:#fff;border-radius:12px;box-shadow:var(--shadow-lg);padding:28px;max-width:360px;text-align:center;animation:mi .22s cubic-bezier(.34,1.56,.64,1)}
+.confirm-box h3{font-size:16px;font-weight:700;margin-bottom:8px}
+.confirm-box p{font-size:13.5px;color:var(--text2);margin-bottom:20px}
+.confirm-box .btns{display:flex;gap:10px;justify-content:center}
+
+/* DOSSIER */
+.pat-card{background:#fff;border-radius:var(--radius);border:1px solid var(--border);padding:20px;display:flex;align-items:center;gap:18px;box-shadow:var(--shadow)}
+.pat-av{width:60px;height:60px;border-radius:50%;background:var(--primary);display:flex;align-items:center;justify-content:center;font-size:22px;color:#fff;font-weight:700;flex-shrink:0}
+.pat-name{font-size:22px;font-weight:700;color:var(--text)}
+.pat-meta{display:flex;gap:16px;margin-top:5px;flex-wrap:wrap}
+.pat-m{font-size:12.5px;color:var(--text2)}
+.pat-m strong{color:var(--text)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.four{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+
+/* EMPTY */
+.empty{padding:40px;text-align:center;color:var(--text2)}
+.empty .e-ico{font-size:36px;opacity:.3;margin-bottom:10px}
+
+/* TABS */
+.tabs{display:flex;border-bottom:2px solid var(--border);padding:0 20px}
+.tab{padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--text2);cursor:pointer;border-bottom:2.5px solid transparent;margin-bottom:-2px;transition:all .15s}
+.tab:hover{color:var(--text)}
+.tab.active{color:var(--primary);border-bottom-color:var(--primary)}
+.tab-content{display:none}
+.tab-content.active{display:block}
+
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#CBD5E1;border-radius:10px}
+
+.gs-item{display:flex;align-items:center;gap:12px;padding:10px 14px;cursor:pointer;transition:background .1s;border-radius:8px;margin:2px 8px}
+.gs-item:hover{background:#F0F9FF}
+
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.p-16{padding:16px}
+.p-20{padding:20px}
+.flex{display:flex}
+.gap-2{gap:8px}
+.items-c{align-items:center}
+.ml-auto{margin-left:auto}
+.mt-1{margin-top:4px}
+.mb-2{margin-bottom:8px}
+.text-sm{font-size:12px;color:var(--text2)}
+.font-bold{font-weight:700}
+.w-full{width:100%}
+hr.sep{border:none;border-top:1px solid var(--border)}
+
+/* PAYMENT MODAL SPECIFIC */
+.pay-breakdown{background:#F8FAFC;border-radius:10px;padding:16px;margin:0 20px 16px}
+.pay-breakdown-row{display:flex;justify-content:space-between;padding:5px 0;font-size:13.5px;border-bottom:1px solid var(--border)}
+.pay-breakdown-row:last-child{border-bottom:none;font-weight:700;font-size:14px;margin-top:4px;padding-top:8px}
+.pay-input-highlight{border:2px solid var(--green)!important;background:#F0FDF4!important}
+.pay-input-highlight:focus{box-shadow:0 0 0 3px rgba(34,197,94,.15)!important}
+.receipt-preview{background:#fff;border:1.5px dashed var(--border);border-radius:10px;padding:20px;font-size:12.5px;margin:0 20px 16px}
+.receipt-preview h4{font-size:14px;font-weight:700;margin-bottom:12px;text-align:center;border-bottom:1px solid var(--border);padding-bottom:8px}
+.receipt-row{display:flex;justify-content:space-between;padding:3px 0;color:var(--text2)}
+.receipt-row.total{font-weight:700;color:var(--text);border-top:1px solid var(--border);margin-top:6px;padding-top:6px;font-size:13px}
+</style>
+</head>
+<body>
+
+<!-- ══ LOGIN SCREEN ══ -->
+<div id="login-screen" style="display:flex">
+  <div class="login-bg-dots"></div>
+  <div class="login-card">
+    <div class="login-logo">🦷</div>
+    <div class="login-title">DentaCare Pro</div>
+    <div class="login-sub">Gestion de cabinet dentaire</div>
+    <div class="login-badge">✓ Sécurisé &nbsp;·&nbsp; ✓ Gratuit &nbsp;·&nbsp; ✓ Algérie</div>
+    <button class="login-btn" onclick="window._fbSignIn()">
+      <svg width="20" height="20" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.18 1.48-4.97 2.34-8.16 2.34-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+      Se connecter avec Google
+    </button>
+    <div id="login-error"></div>
+    <div class="login-footer">
+      Chaque dentiste accède uniquement à ses propres données.<br>
+      Aucune donnée partagée entre cabinets.
+    </div>
+  </div>
+</div>
+
+<!-- ══ APP SHELL (caché jusqu'à connexion) ══ -->
+<div id="app-shell" style="display:none;flex:1;overflow:hidden;height:100vh">
+
+<!-- SIDEBAR -->
+<aside class="sb">
+  <div class="sb-logo">
+    <div class="sb-logo-icon">🦷</div>
+    <div>
+      <div class="sb-logo-text">DentaCare</div>
+      <div class="sb-logo-sub">Pro v4 — Cabinet</div>
+    </div>
+  </div>
+  <nav class="sb-nav">
+    <div class="sb-sec">Principal</div>
+    <div class="sb-item active" onclick="go('dashboard',this)"><span class="ic">🏠</span>Accueil</div>
+    <div class="sb-item" onclick="go('agenda',this)"><span class="ic">📅</span>Agenda <span class="sb-badge" id="badge-rdv" style="display:none">0</span></div>
+    <div class="sb-sec">Patients</div>
+    <div class="sb-item" onclick="go('patients',this)"><span class="ic">👥</span>Patients</div>
+    <div class="sb-item" onclick="go('ordonnances',this)"><span class="ic">💊</span>Ordonnances</div>
+    <div class="sb-item" id="nav-dossier" onclick="go('dossier',this)" style="display:none"><span class="ic">📋</span>Dossier ouvert</div>
+    <div class="sb-sec">Clinique</div>
+    <div class="sb-item" onclick="go('paiements',this)"><span class="ic">💳</span>Paiements <span class="sb-badge" id="badge-imp" style="display:none">!</span></div>
+    <div class="sb-item" onclick="go('finance',this)"><span class="ic">💰</span>Facturation</div>
+    <div class="sb-item" onclick="go('stock',this)"><span class="ic">📦</span>Stock <span class="sb-badge" id="badge-stock" style="display:none">!</span></div>
+    <div class="sb-item" onclick="go('parametres',this)"><span class="ic">⚙️</span>Paramètres</div>
+  </nav>
+  <div class="sb-footer">
+    <div class="sb-user" onclick="go('parametres',null)">
+      <div class="av" id="sb-av">?</div>
+      <div style="flex:1;min-width:0">
+        <div class="sb-uname" id="sb-name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Mon Cabinet</div>
+        <div class="sb-urole" id="sb-role" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Chirurgien-dentiste</div>
+      </div>
+    </div>
+    <div onclick="confirmLogout()" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;cursor:pointer;color:rgba(255,255,255,.35);font-size:12px;font-weight:500;transition:all .15s;margin-top:2px" onmouseover="this.style.background='rgba(255,255,255,.06)';this.style.color='rgba(255,255,255,.7)'" onmouseout="this.style.background='';this.style.color='rgba(255,255,255,.35)'">
+      <span style="font-size:14px">🚪</span> Se déconnecter
+    </div>
+  </div>
+</aside>
+
+<!-- MAIN -->
+<main class="main">
+  <header class="topbar">
+    <div class="topbar-title" id="page-title">Accueil</div>
+    <span id="today-str" style="font-size:12.5px;color:var(--text2);font-weight:500"></span>
+    <button class="btn btn-outline btn-sm" onclick="openGlobalSearch()" title="Ctrl+K" style="gap:7px">
+      <span style="opacity:.5">🔍</span> Recherche rapide <kbd style="background:#F1F5F9;border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:10px;font-family:var(--mono)">⌘K</kbd>
+    </button>
+    <div style="display:flex;gap:8px" id="tbar-actions"></div>
+  </header>
+  <div class="content" id="main-content">
+
+  <!-- ══ DASHBOARD ══ -->
+  <div class="page active" id="page-dashboard">
+    <div class="stats" id="dash-stats"></div>
+    <div class="card" style="padding:20px">
+      <div class="card-title" style="margin-bottom:16px">📈 Revenus des 6 derniers mois</div>
+      <div id="revenue-chart" style="height:160px;display:flex;align-items:flex-end;gap:12px;padding-top:20px;border-bottom:2px solid var(--border)"></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">📅 RDV du jour</div>
+          <button class="btn btn-primary btn-sm" onclick="openRdvModal()">+ RDV</button>
+        </div>
+        <div id="dash-rdv-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">⚠️ Alertes</div></div>
+        <div id="dash-alerts"></div>
+      </div>
+    </div>
+    <!-- Payment summary on dashboard -->
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><div class="card-title">💳 Impayés & Partiels récents</div><button class="btn btn-ghost btn-sm" onclick="go('paiements',document.querySelector('.sb-item:nth-of-type(6))'))">Voir tout →</button></div>
+        <div id="dash-impaye-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">📊 Résumé financier du mois</div></div>
+        <div id="dash-fin-summary" style="padding:16px"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ AGENDA ══ -->
+  <div class="page" id="page-agenda">
+    <div style="display:flex;align-items:center;gap:10px">
+      <button class="btn btn-outline" onclick="agendaNav(-1)">◀</button>
+      <span id="agenda-week-label" style="font-weight:700;font-size:15px;min-width:220px;text-align:center"></span>
+      <button class="btn btn-outline" onclick="agendaNav(1)">▶</button>
+      <button class="btn btn-outline btn-sm" onclick="agendaGoToday()">Aujourd'hui</button>
+      <button class="btn btn-primary" style="margin-left:auto" onclick="openRdvModal()">+ Nouveau RDV</button>
+    </div>
+    <div class="card">
+      <div class="agenda-wrap">
+        <div class="agenda-grid" id="agenda-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ PATIENTS ══ -->
+  <div class="page" id="page-patients">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div class="search-wrap">
+        <span style="color:var(--text2)">🔍</span>
+        <input id="patient-search" type="text" placeholder="Rechercher un patient..." oninput="renderPatients()">
+      </div>
+      <span id="pat-count" class="badge b-blue" style="font-size:12px"></span>
+      <button class="btn btn-primary" style="margin-left:auto" onclick="openPatientModal()">+ Nouveau patient</button>
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Patient</th><th>Âge</th><th>Téléphone</th><th>Dernière visite</th><th>Prochain RDV</th><th>Solde</th><th></th></tr></thead>
+        <tbody id="patient-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══ ORDONNANCES ══ -->
+  <div class="page" id="page-ordonnances">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div class="search-wrap">
+        <span style="color:var(--text2)">🔍</span>
+        <input id="ord-search" type="text" placeholder="Rechercher une ordonnance..." oninput="renderOrdonnances()">
+      </div>
+      <button class="btn btn-primary" style="margin-left:auto" onclick="openOrdonnanceModal()">+ Nouvelle ordonnance</button>
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Patient</th><th>Date</th><th>Médicaments</th><th></th></tr></thead>
+        <tbody id="ord-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══ DOSSIER ══ -->
+  <div class="page" id="page-dossier">
+    <div id="dossier-content"></div>
+  </div>
+
+  <!-- ══ PAIEMENTS ══ -->
+  <div class="page" id="page-paiements">
+    <!-- Stats paiements -->
+    <div class="four" id="pay-stats"></div>
+    <!-- Filtres -->
+    <div style="display:flex;align-items:center;gap:10px">
+      <div class="search-wrap">
+        <span style="color:var(--text2)">🔍</span>
+        <input id="pay-search" type="text" placeholder="Rechercher patient ou acte..." oninput="renderPaiements()">
+      </div>
+      <select id="pay-filter" onchange="renderPaiements()" style="padding:8px 12px;border-radius:8px;border:1.5px solid var(--border);font-family:var(--font);font-size:13px">
+        <option value="all">Tous les statuts</option>
+        <option value="impaye">Impayé uniquement</option>
+        <option value="partiel">Partiel uniquement</option>
+        <option value="paye">Payé uniquement</option>
+      </select>
+      <button class="btn btn-primary" style="margin-left:auto" onclick="openActeModalGlobal()">+ Nouveau acte</button>
+    </div>
+    <div class="card" id="pay-table-card">
+      <div class="card-header">
+        <div class="card-title">Gestion des paiements patients</div>
+        <span id="pay-count" class="badge b-blue" style="font-size:12px"></span>
+      </div>
+      <div id="pay-list"></div>
+    </div>
+  </div>
+
+  <!-- ══ FINANCE ══ -->
+  <div class="page" id="page-finance">
+    <div class="three" id="fin-stats"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn btn-outline" onclick="exportFinancePDF()">📄 Exporter</button>
+      <button class="btn btn-primary" onclick="openFactureModal()">+ Nouvelle transaction</button>
+    </div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Transactions</div>
+        <select id="fin-filter" onchange="renderFinance()" style="font-size:12px;padding:5px 10px;border-radius:7px;border:1.5px solid var(--border)">
+          <option value="all">Tous</option><option value="credit">Encaissements</option><option value="debit">Dépenses</option><option value="impaye">Impayés</option>
+        </select>
+      </div>
+      <div id="fin-list"></div>
+    </div>
+  </div>
+
+  <!-- ══ STOCK ══ -->
+  <div class="page" id="page-stock">
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn btn-primary" onclick="openStockModal()">+ Ajouter article</button>
+    </div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Inventaire</div><span id="stock-alert-badge"></span></div>
+      <table>
+        <thead><tr><th>Article</th><th>Catégorie</th><th>Quantité</th><th>Seuil alerte</th><th>Stock</th><th></th></tr></thead>
+        <tbody id="stock-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══ PARAMÈTRES ══ -->
+  <div class="page" id="page-parametres">
+    <div class="card p-20" style="max-width:540px">
+      <div style="font-size:16px;font-weight:800;margin-bottom:16px;letter-spacing:-.3px">⚙️ Paramètres du cabinet</div>
+      <div class="form-group mb-2"><label>Nom du cabinet</label><input id="cfg-nom" type="text" placeholder="Cabinet Dentaire Dr. ..."></div>
+      <div class="form-group mb-2"><label>Nom du praticien</label><input id="cfg-praticien" type="text" placeholder="Dr. Nom Prénom"></div>
+      <div class="form-group mb-2"><label>Spécialité</label><input id="cfg-spec" type="text" placeholder="Chirurgien-dentiste"></div>
+      <div class="form-group mb-2"><label>Téléphone cabinet</label><input id="cfg-tel" type="tel" placeholder="0550 000 000"></div>
+      <div class="form-group mb-2"><label>Adresse</label><input id="cfg-adr" type="text" placeholder="Adresse cabinet"></div>
+      <div style="display:flex;gap:10px;margin-top:16px">
+        <button class="btn btn-primary" onclick="saveConfig()">Enregistrer</button>
+        <button class="btn btn-danger" onclick="confirmReset()">🗑 Réinitialiser toutes les données</button>
+      </div>
+    </div>
+    <div class="card p-20" style="max-width:540px">
+      <div style="font-size:15px;font-weight:800;margin-bottom:14px;letter-spacing:-.3px">⌨️ Raccourcis clavier</div>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        ${[['⌘ K','Recherche rapide globale'],['⌘ N','Nouveau rendez-vous'],['⌘ P','Nouveau patient'],['1','Accueil'],['2','Agenda'],['3','Patients'],['ESC','Fermer les modales']].map(([k,v])=>`<div style="display:flex;align-items:center;gap:12px"><kbd style="background:#F1F5F9;border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-size:12px;font-family:var(--mono);font-weight:600;color:var(--text);white-space:nowrap">${k}</kbd><span style="font-size:13.5px;color:var(--text2)">${v}</span></div>`).join('')}
+      </div>
+    </div>
+  </div>
+
+  </div><!-- /content -->
+</main>
+
+</div><!-- /app-shell -->
+
+<!-- ══ MODALS ══ -->
+
+<!-- RDV Modal -->
+<div class="overlay" id="m-rdv">
+<div class="modal">
+  <div class="modal-h"><div class="modal-title">📅 <span id="m-rdv-title">Nouveau rendez-vous</span></div><button class="modal-close" onclick="closeM('m-rdv')">✕</button></div>
+  <div class="form-grid">
+    <input type="hidden" id="rdv-id">
+    <div class="form-group"><label>Patient *</label><select id="rdv-patient"><option value="">— Choisir —</option></select></div>
+    <div class="form-group"><label>Type</label>
+      <select id="rdv-type"><option value="rdv">RDV standard</option><option value="urgence">Urgence</option><option value="controle">Contrôle / suivi</option></select>
+    </div>
+    <div class="form-group"><label>Date *</label><input id="rdv-date" type="date"></div>
+    <div class="form-group"><label>Heure *</label><input id="rdv-heure" type="time" value="09:00"></div>
+    <div class="form-group"><label>Durée</label>
+      <select id="rdv-duree"><option>15 min</option><option>30 min</option><option selected>45 min</option><option>60 min</option><option>90 min</option></select>
+    </div>
+    <div class="form-group"><label>Acte prévu</label><input id="rdv-acte" type="text" placeholder="ex: Détartrage, Carie #16..."></div>
+    <div class="form-group full"><label>Statut</label>
+      <select id="rdv-statut"><option value="prevu">Prévu</option><option value="en_cours">En cours</option><option value="termine">Terminé</option><option value="annule">Annulé</option></select>
+    </div>
+    <div class="form-group full"><label>Notes</label><textarea id="rdv-notes" placeholder="Notes pour ce RDV..."></textarea></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-rdv')">Annuler</button>
+    <button class="btn btn-primary" onclick="saveRdv()">Confirmer</button>
+  </div>
+</div></div>
+
+<!-- Patient Modal -->
+<div class="overlay" id="m-patient">
+<div class="modal">
+  <div class="modal-h"><div class="modal-title">👤 <span id="m-pat-title">Nouveau patient</span></div><button class="modal-close" onclick="closeM('m-patient')">✕</button></div>
+  <div class="form-grid">
+    <input type="hidden" id="pat-id">
+    <div class="form-group"><label>Prénom *</label><input id="pat-prenom" type="text"></div>
+    <div class="form-group"><label>Nom *</label><input id="pat-nom" type="text"></div>
+    <div class="form-group"><label>Date de naissance</label><input id="pat-ddn" type="date"></div>
+    <div class="form-group"><label>Sexe</label><select id="pat-sexe"><option value="H">Homme</option><option value="F">Femme</option></select></div>
+    <div class="form-group"><label>Téléphone</label><input id="pat-tel" type="tel" placeholder="0550 000 000"></div>
+    <div class="form-group"><label>Email</label><input id="pat-email" type="email"></div>
+    <div class="form-group full"><label>Adresse</label><input id="pat-adr" type="text"></div>
+    <div class="form-group full"><label>Antécédents médicaux / Allergies</label><textarea id="pat-ant" placeholder="Diabète, hypertension, allergie pénicilline..."></textarea></div>
+    <div class="form-group full"><label>Médicaments en cours</label><textarea id="pat-meds" placeholder="Noms et doses des médicaments..."></textarea></div>
+    <div class="form-group"><label>Groupe sanguin</label>
+      <select id="pat-sang"><option value="">—</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select>
+    </div>
+    <div class="form-group"><label>Mutuelle</label><input id="pat-mutuelle" type="text" placeholder="CNAS, CASNOS..."></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-patient')">Annuler</button>
+    <button class="btn btn-primary" onclick="savePatient()">Enregistrer</button>
+  </div>
+</div></div>
+
+<!-- Acte Modal (ENHANCED with partial payment) -->
+<div class="overlay" id="m-acte">
+<div class="modal modal-lg">
+  <div class="modal-h"><div class="modal-title">🔬 <span id="m-acte-title">Enregistrer un acte</span></div><button class="modal-close" onclick="closeM('m-acte')">✕</button></div>
+  <div class="form-grid">
+    <input type="hidden" id="acte-id">
+    <input type="hidden" id="acte-patient-id">
+    <div class="form-group"><label>Date</label><input id="acte-date" type="date"></div>
+    <div class="form-group"><label>Acte réalisé *</label><input id="acte-lib" type="text" placeholder="ex: Détartrage, Composite #16..."></div>
+    <div class="form-group"><label>Dents concernées</label><input id="acte-dents" type="text" placeholder="ex: #16, #26"></div>
+    <div class="form-group"><label>Montant total (DA) *</label>
+      <input id="acte-montant" type="number" placeholder="0" oninput="updateActePayCalc()">
+    </div>
+    <div class="form-group"><label>Statut paiement</label>
+      <select id="acte-paiement" onchange="updateActePayCalc()">
+        <option value="paye">✅ Payé intégralement</option>
+        <option value="partiel">⏳ Paiement partiel</option>
+        <option value="impaye">❌ Impayé (à régler)</option>
+      </select>
+    </div>
+    <div class="form-group"><label>Mode paiement</label>
+      <select id="acte-mode"><option>Espèces</option><option>Virement</option><option>Chèque</option><option>CCP</option><option>—</option></select>
+    </div>
+    <!-- Partial payment fields (shown when partial selected) -->
+    <div class="form-group full" id="acte-partiel-section" style="display:none">
+      <label>Montant versé maintenant (DA)</label>
+      <input id="acte-verse" type="number" placeholder="0" class="pay-input-highlight" oninput="updateActePayCalc()">
+    </div>
+  </div>
+  <!-- Payment breakdown -->
+  <div id="acte-pay-preview" style="display:none">
+    <div class="pay-breakdown">
+      <div class="pay-breakdown-row"><span>Montant total de l'acte</span><span id="pb-total">0 DA</span></div>
+      <div class="pay-breakdown-row"><span>Versement initial</span><span id="pb-verse" style="color:var(--green)">0 DA</span></div>
+      <div class="pay-breakdown-row"><span>Reste à payer</span><span id="pb-reste" style="color:var(--red)">0 DA</span></div>
+    </div>
+  </div>
+  <div class="form-grid" style="padding-top:0">
+    <div class="form-group full"><label>Observations</label><textarea id="acte-obs" placeholder="Observations cliniques, complications..."></textarea></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-acte')">Annuler</button>
+    <button class="btn btn-primary" onclick="saveActe()">Enregistrer l'acte</button>
+  </div>
+</div></div>
+
+<!-- PAYMENT Modal — Register a payment on an existing transaction -->
+<div class="overlay" id="m-payment">
+<div class="modal modal-lg">
+  <div class="modal-h"><div class="modal-title">💳 Enregistrer un paiement</div><button class="modal-close" onclick="closeM('m-payment')">✕</button></div>
+  <input type="hidden" id="pay-tx-id">
+  <!-- Summary block -->
+  <div style="padding:20px 20px 0">
+    <div class="pay-summary" id="pay-modal-summary">
+      <div class="pay-summary-title">Récapitulatif de la dette</div>
+      <div class="pay-summary-amount" id="pay-modal-reste">0 DA</div>
+      <div class="pay-summary-sub" id="pay-modal-sub">Reste à payer</div>
+      <div class="pay-grid">
+        <div class="pay-mini"><div class="pay-mini-val" id="pay-modal-total">0</div><div class="pay-mini-lab">Total acte</div></div>
+        <div class="pay-mini"><div class="pay-mini-val" id="pay-modal-paye">0</div><div class="pay-mini-lab">Déjà versé</div></div>
+        <div class="pay-mini"><div class="pay-mini-val" id="pay-modal-pct">0%</div><div class="pay-mini-lab">Réglé</div></div>
+      </div>
+    </div>
+    <!-- Progress bar -->
+    <div style="margin-top:12px">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text2);margin-bottom:4px">
+        <span>Progression du paiement</span><span id="pay-modal-pct2">0%</span>
+      </div>
+      <div class="progress-wrap"><div class="progress-bar" id="pay-progress-bar" style="width:0%"></div></div>
+    </div>
+  </div>
+  <!-- Payment input -->
+  <div class="form-grid" style="padding-top:16px">
+    <div class="form-group"><label>Montant à encaisser (DA) *</label>
+      <input id="pay-amount" type="number" placeholder="0" class="pay-input-highlight" oninput="updatePaymentCalc()">
+    </div>
+    <div class="form-group"><label>Mode de paiement</label>
+      <select id="pay-mode"><option>Espèces</option><option>Virement</option><option>Chèque</option><option>CCP</option></select>
+    </div>
+    <div class="form-group"><label>Date du versement</label><input id="pay-date" type="date"></div>
+    <div class="form-group"><label>Note (optionnel)</label><input id="pay-note" type="text" placeholder="ex: 2ème versement..."></div>
+    <!-- Payer tout button -->
+    <div class="form-group full">
+      <button class="btn btn-success" onclick="payAll()" style="width:100%;justify-content:center;padding:11px">
+        ✅ Solder intégralement (<span id="pay-all-amount">0</span> DA)
+      </button>
+    </div>
+  </div>
+  <!-- Breakdown after input -->
+  <div id="pay-new-breakdown" style="display:none">
+    <div class="pay-breakdown">
+      <div class="pay-breakdown-row"><span>Montant total</span><span id="pnb-total">—</span></div>
+      <div class="pay-breakdown-row"><span>Déjà payé</span><span id="pnb-paye" style="color:var(--green)">—</span></div>
+      <div class="pay-breakdown-row"><span>Ce versement</span><span id="pnb-verse" style="color:var(--primary)">—</span></div>
+      <div class="pay-breakdown-row"><span>Reste après versement</span><span id="pnb-reste" style="color:var(--red)">—</span></div>
+    </div>
+  </div>
+  <!-- Payment history on this transaction -->
+  <div style="padding:0 20px 16px">
+    <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:var(--text2);margin-bottom:8px">Historique des versements</div>
+    <div id="pay-history-list" class="pay-timeline"></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="printReceipt(document.getElementById('pay-tx-id').value)" title="Imprimer le reçu">🖨️ Reçu</button>
+    <button class="btn btn-outline" onclick="closeM('m-payment')">Fermer</button>
+    <button class="btn btn-primary" onclick="savePayment()">💳 Enregistrer le versement</button>
+  </div>
+</div></div>
+
+<!-- Facture Modal -->
+<div class="overlay" id="m-facture">
+<div class="modal">
+  <div class="modal-h"><div class="modal-title">💰 Nouvelle transaction</div><button class="modal-close" onclick="closeM('m-facture')">✕</button></div>
+  <div class="form-grid">
+    <div class="form-group full"><label>Type</label>
+      <select id="fac-type"><option value="credit">Encaissement (recette)</option><option value="debit">Dépense (charge)</option></select>
+    </div>
+    <div class="form-group full"><label>Description *</label><input id="fac-desc" type="text" placeholder="ex: Détartrage — Nom Patient"></div>
+    <div class="form-group"><label>Montant (DA) *</label><input id="fac-montant" type="number" placeholder="0"></div>
+    <div class="form-group"><label>Date</label><input id="fac-date" type="date"></div>
+    <div class="form-group"><label>Patient</label><select id="fac-patient"><option value="">— Optionnel —</option></select></div>
+    <div class="form-group"><label>Statut</label>
+      <select id="fac-statut"><option value="paye">Payé</option><option value="impaye">Impayé</option><option value="partiel">Partiel</option></select>
+    </div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-facture')">Annuler</button>
+    <button class="btn btn-primary" onclick="saveFacture()">Enregistrer</button>
+  </div>
+</div></div>
+
+<!-- Stock Modal -->
+<div class="overlay" id="m-stock">
+<div class="modal">
+  <div class="modal-h"><div class="modal-title">📦 <span id="m-stock-title">Ajouter un article</span></div><button class="modal-close" onclick="closeM('m-stock')">✕</button></div>
+  <div class="form-grid">
+    <input type="hidden" id="stk-id">
+    <div class="form-group full"><label>Nom *</label><input id="stk-nom" type="text" placeholder="ex: Lidocaïne 2%"></div>
+    <div class="form-group"><label>Catégorie</label>
+      <select id="stk-cat"><option>Anesthésie</option><option>EPI</option><option>Matériaux</option><option>Chirurgie</option><option>Consommables</option><option>Antiseptique</option><option>Autre</option></select>
+    </div>
+    <div class="form-group"><label>Unité</label>
+      <select id="stk-unit"><option>boîte</option><option>flacon</option><option>sachet</option><option>paquet</option><option>unité</option><option>rouleau</option><option>seringue</option></select>
+    </div>
+    <div class="form-group"><label>Quantité actuelle</label><input id="stk-qty" type="number" min="0" value="0"></div>
+    <div class="form-group"><label>Seuil d'alerte</label><input id="stk-seuil" type="number" min="0" value="3"></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-stock')">Annuler</button>
+    <button class="btn btn-primary" onclick="saveStock()">Enregistrer</button>
+  </div>
+</div></div>
+
+<!-- Ordonnance Modal -->
+<div class="overlay" id="m-ordonnance">
+<div class="modal modal-lg">
+  <div class="modal-h"><div class="modal-title">💊 <span id="m-ord-title">Nouvelle ordonnance</span></div><button class="modal-close" onclick="closeM('m-ordonnance')">✕</button></div>
+  <div class="form-grid">
+    <input type="hidden" id="ord-id">
+    <div class="form-group full"><label>Patient *</label><select id="ord-patient"><option value="">— Choisir —</option></select></div>
+    <div class="form-group full"><label>Médicaments *</label>
+      <textarea id="ord-content" style="min-height:200px" placeholder="ex: 
+1. Amoxicilline 500mg : 1 gélule 3 fois par jour pendant 7 jours.
+2. Paracétamol 1g : 1 comprimé en cas de douleur (max 3/j)."></textarea>
+    </div>
+    <div class="form-group"><label>Date</label><input id="ord-date" type="date"></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-ordonnance')">Annuler</button>
+    <button class="btn btn-primary" onclick="saveOrdonnance()">Enregistrer</button>
+  </div>
+</div></div>
+
+<!-- Global Search Modal -->
+<div class="overlay" id="m-gsearch">
+<div class="modal" style="max-width:560px">
+  <div class="modal-h">
+    <div style="display:flex;align-items:center;gap:8px;flex:1">
+      <span style="font-size:18px;opacity:.4">🔍</span>
+      <input id="gs-input" type="text" placeholder="Rechercher un patient, acte, montant..." oninput="runGlobalSearch()" style="border:none;font-size:15px;font-weight:500;flex:1;padding:0;outline:none;box-shadow:none">
+    </div>
+    <kbd style="background:#F1F5F9;border:1px solid var(--border);border-radius:5px;padding:3px 8px;font-size:11px;font-family:var(--mono);color:var(--text2)">ESC</kbd>
+  </div>
+  <div id="gs-results" style="max-height:400px;overflow-y:auto;padding-bottom:8px"></div>
+  <div style="padding:10px 14px;border-top:1px solid var(--border);display:flex;gap:16px;font-size:11px;color:var(--text2)">
+    <span>↵ Ouvrir</span><span>ESC Fermer</span><span>⌘K Ouvrir</span>
+  </div>
+</div>
+</div>
+
+<!-- Note Modal -->
+<div class="overlay" id="m-note">
+<div class="modal">
+  <div class="modal-h"><div class="modal-title">📝 Note clinique</div><button class="modal-close" onclick="closeM('m-note')">✕</button></div>
+  <div style="padding:20px">
+    <input type="hidden" id="note-patient-id">
+    <div class="form-group"><label>Notes cliniques</label><textarea id="note-text" style="min-height:100px" placeholder="Observations..."></textarea></div>
+    <div class="form-group" style="margin-top:12px"><label>Plan de traitement</label><textarea id="note-plan" style="min-height:100px" placeholder="Plan de traitement prévu..."></textarea></div>
+  </div>
+  <div class="modal-f">
+    <button class="btn btn-outline" onclick="closeM('m-note')">Annuler</button>
+    <button class="btn btn-primary" onclick="saveNote()">Enregistrer</button>
+  </div>
+</div></div>
+
+<!-- Confirm overlay -->
+<div class="overlay" id="m-confirm">
+<div class="confirm-box">
+  <div style="font-size:36px;margin-bottom:10px" id="confirm-ico">⚠️</div>
+  <h3 id="confirm-title">Confirmer</h3>
+  <p id="confirm-msg">Cette action est irréversible.</p>
+  <div class="btns">
+    <button class="btn btn-outline" onclick="closeM('m-confirm')">Annuler</button>
+    <button class="btn btn-danger" id="confirm-ok">Confirmer</button>
+  </div>
+</div></div>
+
+<!-- TOAST -->
+<div class="toast" id="toast"><span id="toast-icon">✅</span> <span id="toast-msg"></span></div>
+
+<script>
+/* ══════════════════ DATABASE ══════════════════ */
+const DB = {
+  get(k){ return window._dbCache[k] || []; },
+  set(k,v){ window._dbCache[k] = v; if(window._updateToFirebase) window._updateToFirebase(k,v); },
+  getObj(k,d={}){ return window._dbCache[k] || d; },
+  setObj(k,v){ window._dbCache[k] = v; if(window._updateToFirebase) window._updateToFirebase(k,v); }
+};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
+const today=()=>new Date().toISOString().slice(0,10);
+
+/* ══════════════════ SEED DATA ══════════════════ */
+function seedIfEmpty(){
+  if(DB.get('patients').length===0){
+    const ps=[
+      {id:uid(),prenom:'Amira',nom:'Belarbi',ddn:'1991-03-15',sexe:'F',tel:'0550123456',email:'amira@mail.dz',adr:'Oran',ant:'Diabète type 2',meds:'Metformine 1000mg',sang:'A+',mutuelle:'CNAS',odonto:{},notes:'Hygiène à améliorer secteur postérieur.',createdAt:today()},
+      {id:uid(),prenom:'Karim',nom:'Méziane',ddn:'1997-07-22',sexe:'H',tel:'0661987654',email:'',adr:'Oran',ant:'RAS',meds:'',sang:'B+',mutuelle:'',odonto:{},notes:'',createdAt:today()},
+      {id:uid(),prenom:'Fatima',nom:'Hadj',ddn:'1973-04-20',sexe:'F',tel:'0770246813',email:'',adr:'Es Sénia',ant:'HTA',meds:'Amlodipine 5mg',sang:'O+',mutuelle:'CASNOS',odonto:{},notes:'',createdAt:today()},
+    ];
+    DB.set('patients',ps);
+    const rdvs=[
+      {id:uid(),patientId:ps[0].id,date:today(),heure:'08:30',duree:'30 min',acte:'Détartrage',type:'rdv',statut:'termine',notes:''},
+      {id:uid(),patientId:ps[1].id,date:today(),heure:'10:00',duree:'45 min',acte:'Carie #16',type:'rdv',statut:'prevu',notes:''},
+      {id:uid(),patientId:ps[2].id,date:today(),heure:'14:00',duree:'60 min',acte:'Extraction #48',type:'urgence',statut:'prevu',notes:'Douleur intense'},
+    ];
+    DB.set('rdvs',rdvs);
+    // Enhanced transactions with payment tracking
+    DB.set('transactions',[
+      {id:uid(),type:'credit',desc:'Détartrage',montant:3500,montantVerse:3500,date:today(),patientId:ps[0].id,statut:'paye',mode:'Espèces',versements:[{id:uid(),montant:3500,date:today(),mode:'Espèces',note:'Paiement complet'}]},
+      {id:uid(),type:'credit',desc:'Composite #16',montant:8000,montantVerse:3000,date:today(),patientId:ps[1].id,statut:'partiel',mode:'Espèces',versements:[{id:uid(),montant:3000,date:today(),mode:'Espèces',note:'1er versement'}]},
+      {id:uid(),type:'credit',desc:'Extraction #48 + Rx',montant:12000,montantVerse:0,date:today(),patientId:ps[2].id,statut:'impaye',mode:'—',versements:[]},
+    ]);
+    DB.set('stocks',[
+      {id:uid(),nom:'Anesthésique Lidocaïne 2%',cat:'Anesthésie',unit:'boîte',qty:2,seuil:5},
+      {id:uid(),nom:'Gants latex (M)',cat:'EPI',unit:'boîte',qty:3,seuil:5},
+      {id:uid(),nom:'Résine composite A2',cat:'Matériaux',unit:'seringue',qty:8,seuil:3},
+      {id:uid(),nom:'Masques chirurgicaux',cat:'EPI',unit:'boîte',qty:15,seuil:5},
+      {id:uid(),nom:'Fils de suture 4/0',cat:'Chirurgie',unit:'paquet',qty:12,seuil:4},
+    ]);
+  }
+  if(!DB.getObj('config').praticien){
+    DB.setObj('config',{nom:'Cabinet Dentaire',praticien:'Dr. Dentiste',spec:'Chirurgien-dentiste',tel:'',adr:''});
+  }
+  // Migrate old transactions that don't have versements
+  const txs=DB.get('transactions');
+  let changed=false;
+  txs.forEach(t=>{
+    if(!t.versements){
+      t.versements=[];
+      t.montantVerse=t.montantVerse||0;
+      if(t.statut==='paye'){t.montantVerse=t.montant;t.versements=[{id:uid(),montant:t.montant,date:t.date,mode:t.mode||'Espèces',note:'Migré'}];}
+      else if(t.statut==='partiel'&&!t.montantVerse){t.montantVerse=0;}
+      changed=true;
+    }
+  });
+  if(changed)DB.set('transactions',txs);
+}
+
+/* ══════════════════ NAVIGATION ══════════════════ */
+let currentPage='dashboard';
+const titles={dashboard:'Accueil',agenda:'Agenda',patients:'Patients',ordonnances:'Ordonnances',dossier:'Dossier patient',paiements:'Gestion des Paiements',finance:'Facturation',stock:'Stock & Fournitures',parametres:'Paramètres'};
+
+function go(page,el){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.querySelectorAll('.sb-item').forEach(n=>n.classList.remove('active'));
+  document.getElementById('page-'+page)?.classList.add('active');
+  if(el)el.classList.add('active');
+  currentPage=page;
+  document.getElementById('page-title').textContent=titles[page]||page;
+  document.getElementById('tbar-actions').innerHTML='';
+  refreshPage(page);
+}
+
+function refreshPage(page){
+  if(page==='dashboard') renderDashboard();
+  if(page==='agenda') renderAgenda();
+  if(page==='patients') renderPatients();
+  if(page==='paiements'){renderPayStats();renderPaiements();}
+  if(page==='finance'){renderFinStats();renderFinance();}
+  if(page==='stock') renderStock();
+  if(page==='ordonnances') renderOrdonnances();
+  if(page==='parametres') loadConfig();
+}
+
+/* ══════════════════ MODAL UTILS ══════════════════ */
+function openM(id){document.getElementById(id).classList.add('open');}
+function closeM(id){document.getElementById(id).classList.remove('open');}
+document.querySelectorAll('.overlay').forEach(o=>{
+  o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('open');});
+});
+
+/* ══════════════════ TOAST ══════════════════ */
+function toast(msg,icon='✅'){
+  const t=document.getElementById('toast');
+  document.getElementById('toast-icon').textContent=icon;
+  document.getElementById('toast-msg').textContent=msg;
+  t.classList.add('show');
+  clearTimeout(t._t);
+  t._t=setTimeout(()=>t.classList.remove('show'),3200);
+}
+
+/* ══════════════════ CONFIRM ══════════════════ */
+function confirm(title,msg,ico,cb){
+  document.getElementById('confirm-title').textContent=title;
+  document.getElementById('confirm-msg').textContent=msg;
+  document.getElementById('confirm-ico').textContent=ico||'⚠️';
+  const btn=document.getElementById('confirm-ok');
+  btn.onclick=()=>{closeM('m-confirm');cb();};
+  openM('m-confirm');
+}
+
+/* ══════════════════ HELPERS ══════════════════ */
+function age(ddn){if(!ddn)return'—';const d=new Date(ddn),n=new Date();let a=n.getFullYear()-d.getFullYear();if(n<new Date(n.getFullYear(),d.getMonth(),d.getDate()))a--;return a+' ans';}
+function fmtDate(d){if(!d)return'—';const p=d.split('-');return p[2]+'/'+p[1]+'/'+p[0];}
+function initials(p,n){return((p||'')[0]||'')+''+((n||'')[0]||'');}
+function getPatient(id){return DB.get('patients').find(p=>p.id===id)||null;}
+function getRdvsForDate(date){return DB.get('rdvs').filter(r=>r.date===date);}
+function firstOfMonth(){const d=new Date();return d.getFullYear()+'-'+(String(d.getMonth()+1).padStart(2,'0'))+'-01';}
+function fmt2(n){return Number(n||0).toLocaleString('fr');}
+
+const COLORS=['#0EA5E9','#8B5CF6','#EC4899','#F59E0B','#10B981','#EF4444','#6366F1'];
+function avatarColor(str){let h=0;for(const c of str)h=(h<<5)-h+c.charCodeAt(0);return COLORS[Math.abs(h)%COLORS.length];}
+
+/* ══ PAYMENT HELPERS ══ */
+function getTxReste(tx){return Math.max(0,Number(tx.montant)-(Number(tx.montantVerse)||0));}
+function getTxPct(tx){const t=Number(tx.montant)||1;return Math.round(((Number(tx.montantVerse)||0)/t)*100);}
+function payStatutBadge(tx){
+  if(tx.statut==='paye')return'<span class="badge b-green">✅ Payé</span>';
+  if(tx.statut==='partiel'){const r=getTxReste(tx);return`<span class="badge b-amber">⏳ Partiel — reste ${fmt2(r)} DA</span>`;}
+  return`<span class="badge b-red">❌ Impayé — ${fmt2(tx.montant)} DA</span>`;
+}
+
+/* ══ PATIENT BALANCE ══ */
+function getPatientBalance(pid){
+  const txs=DB.get('transactions').filter(t=>t.type==='credit'&&t.patientId===pid);
+  const total=txs.reduce((s,t)=>s+Number(t.montant),0);
+  const verse=txs.reduce((s,t)=>s+(Number(t.montantVerse)||0),0);
+  return{total,verse,reste:total-verse};
+}
+
+/* ══════════════════ DASHBOARD ══════════════════ */
+function renderDashboard(){
+  const tdRdvs=getRdvsForDate(today());
+  const patients=DB.get('patients');
+  const txs=DB.get('transactions');
+  const stocks=DB.get('stocks');
+  const imp=txs.filter(t=>t.statut==='impaye'&&t.type==='credit');
+  const partiel=txs.filter(t=>t.statut==='partiel'&&t.type==='credit');
+  const recM=txs.filter(t=>t.type==='credit'&&t.statut==='paye'&&t.date>=firstOfMonth()).reduce((s,t)=>s+Number(t.montant),0);
+  const stockAlerts=stocks.filter(s=>s.qty<=s.seuil);
+  const pending=tdRdvs.filter(r=>r.statut==='prevu'||r.statut==='en_cours');
+
+  // badges
+  document.getElementById('badge-rdv').textContent=pending.length;
+  document.getElementById('badge-rdv').style.display=pending.length?'':'none';
+  document.getElementById('badge-imp').style.display=(imp.length+partiel.length)?'':'none';
+  document.getElementById('badge-stock').style.display=stockAlerts.length?'':'none';
+
+  const totalImpaye=imp.reduce((s,t)=>s+getTxReste(t),0)+partiel.reduce((s,t)=>s+getTxReste(t),0);
+
+  document.getElementById('dash-stats').innerHTML=`
+    <div class="stat"><div class="stat-bar" style="background:var(--primary)"></div><div class="stat-ico">📅</div><div class="stat-label">RDV aujourd'hui</div><div class="stat-num">${tdRdvs.length}</div><div class="stat-sub">${pending.length} à venir</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--green)"></div><div class="stat-ico">👥</div><div class="stat-label">Total patients</div><div class="stat-num">${patients.length}</div><div class="stat-sub">Base active</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--amber)"></div><div class="stat-ico">💰</div><div class="stat-label">Recettes ce mois</div><div class="stat-num">${fmt2(recM)}</div><div class="stat-sub">DA encaissés</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--red)"></div><div class="stat-ico">💳</div><div class="stat-label">Reste à encaisser</div><div class="stat-num">${fmt2(totalImpaye)}</div><div class="stat-sub">${imp.length} impayé${imp.length>1?'s':''}, ${partiel.length} partiel${partiel.length>1?'s':''}</div></div>
+  `;
+
+  // RDV list
+  const rdvHtml=tdRdvs.length?tdRdvs.sort((a,b)=>a.heure.localeCompare(b.heure)).map(r=>{
+    const p=getPatient(r.patientId);
+    const bn=r.type==='urgence'?'b-red':r.type==='controle'?'b-amber':'b-blue';
+    const sl=r.statut==='termine'?'b-green':r.statut==='en_cours'?'b-amber':'b-gray';
+    const slTxt=r.statut==='termine'?'Terminé':r.statut==='en_cours'?'En cours':'Prévu';
+    return`<div class="alert-item">
+      <div style="font-weight:700;color:var(--primary);width:44px;font-size:13px">${r.heure}</div>
+      <div style="flex:1"><div style="font-weight:600;font-size:13.5px">${p?p.prenom+' '+p.nom:'?'}</div><div class="text-sm">${r.acte||'—'}</div></div>
+      <span class="badge ${bn}">${r.type}</span>
+      <span class="badge ${sl}">${slTxt}</span>
+      <button class="btn btn-ghost btn-sm" onclick="editRdv('${r.id}')">✏️</button>
+      <button class="btn btn-icon btn-sm" onclick="deleteRdv('${r.id}')">🗑</button>
+    </div>`;
+  }).join(''):`<div class="empty"><div class="e-ico">📅</div>Aucun RDV aujourd'hui<br><button class="btn btn-primary" style="margin-top:12px" onclick="openRdvModal()">+ Ajouter</button></div>`;
+  document.getElementById('dash-rdv-list').innerHTML=rdvHtml;
+
+  // Alerts
+  let al=[];
+  if(stockAlerts.length)stockAlerts.forEach(s=>al.push({ico:'📦',txt:`Stock critique : <b>${s.nom}</b>`,sub:`${s.qty} ${s.unit}(s) restant`,cls:'b-red'}));
+  if(imp.length)imp.forEach(t=>{const p=getPatient(t.patientId);al.push({ico:'❌',txt:`Impayé : <b>${t.desc}</b>${p?' — '+p.prenom+' '+p.nom:''}`,sub:`${fmt2(t.montant)} DA`,cls:'b-red'});});
+  if(partiel.length)partiel.forEach(t=>{const p=getPatient(t.patientId);al.push({ico:'⏳',txt:`Partiel : <b>${t.desc}</b>${p?' — '+p.prenom+' '+p.nom:''}`,sub:`Reste ${fmt2(getTxReste(t))} DA`,cls:'b-amber'});});
+  if(!al.length)al.push({ico:'✅',txt:'Aucune alerte active',sub:'Tout va bien !',cls:'b-green'});
+  document.getElementById('dash-alerts').innerHTML=al.slice(0,6).map(a=>`
+    <div class="alert-item"><span style="font-size:20px">${a.ico}</span>
+    <div style="flex:1"><div style="font-size:13.5px">${a.txt}</div><div class="text-sm">${a.sub}</div></div>
+    <span class="badge ${a.cls}" style="flex-shrink:0">${a.cls==='b-red'?'Urgent':a.cls==='b-amber'?'Partiel':'OK'}</span></div>`).join('');
+
+  // Impayés widget on dashboard
+  const pending_pay=[...imp,...partiel].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5);
+  document.getElementById('dash-impaye-list').innerHTML=pending_pay.length?pending_pay.map(t=>{
+    const p=getPatient(t.patientId);
+    const pct=getTxPct(t);
+    const barCls=pct<30?'danger':pct<70?'warn':'';
+    return`<div class="fin-row" style="flex-direction:column;align-items:stretch;gap:4px">
+      <div style="display:flex;align-items:center;gap:10px">
+        ${p?`<div class="av sm" style="background:${avatarColor(p.id)}">${initials(p.prenom,p.nom)}</div>`:''}
+        <div style="flex:1">
+          <div style="font-weight:600;font-size:13.5px">${t.desc}</div>
+          <div class="text-sm">${p?p.prenom+' '+p.nom:'—'} · ${fmtDate(t.date)}</div>
+        </div>
+        <div style="text-align:right">
+          <div style="font-weight:700;color:var(--red);font-size:13px">${fmt2(getTxReste(t))} DA</div>
+          <div class="text-sm">sur ${fmt2(t.montant)} DA</div>
+        </div>
+        <button class="btn btn-amber btn-sm" onclick="openPaymentModal('${t.id}')">💳 Encaisser</button>
+      </div>
+      <div class="progress-wrap" style="margin:0"><div class="progress-bar ${barCls}" style="width:${pct}%"></div></div>
+    </div>`;
+  }).join(''):`<div class="empty"><div class="e-ico">💚</div>Aucun impayé en cours</div>`;
+
+  // Finance summary
+  const verseM=txs.filter(t=>t.type==='credit'&&t.date>=firstOfMonth()).reduce((s,t)=>s+(Number(t.montantVerse)||0),0);
+  const totalCreances=txs.filter(t=>t.type==='credit'&&(t.statut==='impaye'||t.statut==='partiel')).reduce((s,t)=>s+getTxReste(t),0);
+  document.getElementById('dash-fin-summary').innerHTML=`
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:var(--green-pale);border-radius:8px">
+        <span style="font-size:13px;font-weight:600;color:#166534">💚 Encaissé ce mois</span>
+        <span style="font-weight:700;color:#166534;font-size:15px">${fmt2(verseM)} DA</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:var(--red-pale);border-radius:8px">
+        <span style="font-size:13px;font-weight:600;color:#991B1B">❌ Total créances</span>
+        <span style="font-weight:700;color:#991B1B;font-size:15px">${fmt2(totalCreances)} DA</span>
+      </div>
+      <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:4px" onclick="go('paiements',document.querySelectorAll('.sb-item')[5])">Gérer les paiements →</button>
+    </div>`;
+
+  renderRevenueChart();
+}
+
+function renderRevenueChart(){
+  const txs=DB.get('transactions').filter(t=>t.type==='credit');
+  const months=[];
+  const labels=[];
+  for(let i=5;i>=0;i--){
+    const d=new Date();d.setMonth(d.getMonth()-i);
+    const m=d.toISOString().slice(0,7);
+    months.push(m);
+    labels.push(d.toLocaleDateString('fr-FR',{month:'short'}));
+  }
+  const data=months.map(m=>txs.filter(t=>t.date.startsWith(m)).reduce((s,t)=>s+(Number(t.montantVerse)||0),0));
+  const max=Math.max(...data,10000);
+  document.getElementById('revenue-chart').innerHTML=data.map((v,i)=>`
+    <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:8px">
+      <div style="font-size:10px;font-weight:700;color:var(--text2)">${v>0?Math.round(v/1000)+'k':''}</div>
+      <div style="width:100%;background:linear-gradient(to top, var(--primary), #38BDF8);height:${(v/max)*100}%;border-radius:6px 6px 0 0;min-height:4px;transition:height 0.5s ease" title="${fmt2(v)} DA"></div>
+      <div style="font-size:11px;font-weight:600;color:var(--text2);margin-bottom:-22px">${labels[i]}</div>
+    </div>
+  `).join('');
+}
+
+
+/* ══════════════════ AGENDA ══════════════════ */
+let agendaOffset=0;
+const HOURS=['08:00','08:30','09:00','09:30','10:00','10:30','11:00','11:30','12:00','14:00','14:30','15:00','15:30','16:00','16:30','17:00'];
+const DAYS_FR=['Dim','Lun','Mar','Mer','Jeu','Ven','Sam'];
+function agendaNav(d){agendaOffset+=d;renderAgenda();}
+function agendaGoToday(){agendaOffset=0;renderAgenda();}
+
+function getWeekDates(){
+  const now=new Date();const dow=now.getDay();
+  const monday=new Date(now);monday.setDate(now.getDate()-((dow+6)%7)+agendaOffset*7);
+  const days=[];for(let i=0;i<6;i++){const d=new Date(monday);d.setDate(monday.getDate()+i);days.push(d.toISOString().slice(0,10));}
+  return days;
+}
+
+function renderAgenda(){
+  const days=getWeekDates();
+  const d0=new Date(days[0]),d5=new Date(days[5]);
+  document.getElementById('agenda-week-label').textContent=d0.toLocaleDateString('fr-FR',{day:'numeric',month:'short'})+' – '+d5.toLocaleDateString('fr-FR',{day:'numeric',month:'short',year:'numeric'});
+  let html='<div class="ag-header"></div>';
+  days.forEach(d=>{const dt=new Date(d);const isT=d===today();html+=`<div class="ag-header" style="${isT?'color:var(--primary);background:var(--primary-pale)':''}">${DAYS_FR[dt.getDay()]} ${dt.getDate()}</div>`;});
+  HOURS.forEach(h=>{
+    html+=`<div class="ag-time">${h}</div>`;
+    days.forEach(d=>{
+      const rdvs=DB.get('rdvs').filter(r=>r.date===d&&r.heure===h);
+      let inner='';
+      rdvs.forEach(r=>{const p=getPatient(r.patientId);const cls=r.type==='urgence'?'ev-urg':r.type==='controle'?'ev-ctrl':'ev-rdv';inner+=`<div class="ag-event ${cls}" onclick="editRdv('${r.id}')" title="${p?p.prenom+' '+p.nom:''} — ${r.acte||''}"><div style="font-size:10px;font-weight:700">${p?p.prenom+' '+p.nom.charAt(0)+'.':'?'}</div><div style="font-size:10px;opacity:.8">${r.acte||r.type}</div></div>`;});
+      html+=`<div class="ag-cell" onclick="quickAddRdv('${d}','${h}')">${inner}</div>`;
+    });
+  });
+  document.getElementById('agenda-grid').innerHTML=html;
+}
+function quickAddRdv(date,heure){openRdvModal();document.getElementById('rdv-date').value=date;document.getElementById('rdv-heure').value=heure;}
+
+/* ══════════════════ RDV CRUD ══════════════════ */
+function openRdvModal(id){
+  const sel=document.getElementById('rdv-patient');
+  sel.innerHTML='<option value="">— Choisir un patient —</option>';
+  DB.get('patients').forEach(p=>{sel.innerHTML+=`<option value="${p.id}">${p.prenom} ${p.nom}</option>`;});
+  if(id){
+    const r=DB.get('rdvs').find(x=>x.id===id);if(!r)return;
+    document.getElementById('m-rdv-title').textContent='Modifier le RDV';
+    document.getElementById('rdv-id').value=r.id;
+    document.getElementById('rdv-patient').value=r.patientId;
+    document.getElementById('rdv-type').value=r.type;
+    document.getElementById('rdv-date').value=r.date;
+    document.getElementById('rdv-heure').value=r.heure;
+    document.getElementById('rdv-duree').value=r.duree;
+    document.getElementById('rdv-acte').value=r.acte||'';
+    document.getElementById('rdv-statut').value=r.statut||'prevu';
+    document.getElementById('rdv-notes').value=r.notes||'';
+  }else{
+    document.getElementById('m-rdv-title').textContent='Nouveau rendez-vous';
+    document.getElementById('rdv-id').value='';
+    document.getElementById('rdv-date').value=today();
+    document.getElementById('rdv-heure').value='09:00';
+    document.getElementById('rdv-patient').value='';
+    document.getElementById('rdv-acte').value='';
+    document.getElementById('rdv-statut').value='prevu';
+    document.getElementById('rdv-notes').value='';
+  }
+  openM('m-rdv');
+}
+function editRdv(id){openRdvModal(id);}
+function saveRdv(){
+  const pid=document.getElementById('rdv-patient').value;
+  const date=document.getElementById('rdv-date').value;
+  const heure=document.getElementById('rdv-heure').value;
+  if(!pid||!date||!heure){toast('Champs obligatoires manquants','⚠️');return;}
+  const rdvs=DB.get('rdvs');
+  const id=document.getElementById('rdv-id').value;
+  const obj={id:id||uid(),patientId:pid,date,heure,duree:document.getElementById('rdv-duree').value,acte:document.getElementById('rdv-acte').value,type:document.getElementById('rdv-type').value,statut:document.getElementById('rdv-statut').value,notes:document.getElementById('rdv-notes').value};
+  if(id){const i=rdvs.findIndex(r=>r.id===id);rdvs[i]=obj;}else rdvs.push(obj);
+  DB.set('rdvs',rdvs);closeM('m-rdv');toast(id?'RDV modifié ✓':'RDV ajouté ✓');refreshPage(currentPage);
+}
+function deleteRdv(id){confirm('Supprimer ce RDV','','🗑',()=>{DB.set('rdvs',DB.get('rdvs').filter(r=>r.id!==id));toast('RDV supprimé');refreshPage(currentPage);});}
+
+/* ══════════════════ PATIENTS ══════════════════ */
+function renderPatients(){
+  const q=(document.getElementById('patient-search')?.value||'').toLowerCase();
+  const all=DB.get('patients').filter(p=>(p.prenom+' '+p.nom+p.tel).toLowerCase().includes(q));
+  document.getElementById('pat-count').textContent=all.length+' patient'+(all.length>1?'s':'');
+  const nowDate=today();
+  document.getElementById('patient-tbody').innerHTML=all.length?all.map(p=>{
+    const nextRdv=DB.get('rdvs').filter(r=>r.patientId===p.id&&r.date>=nowDate).sort((a,b)=>a.date.localeCompare(b.date))[0];
+    const lastRdv=DB.get('rdvs').filter(r=>r.patientId===p.id&&r.date<=nowDate).sort((a,b)=>b.date.localeCompare(a.date))[0];
+    const bal=getPatientBalance(p.id);
+    const col=avatarColor(p.id);
+    const balHtml=bal.reste>0
+      ?`<span class="patient-balance bal-negative">❌ ${fmt2(bal.reste)} DA</span>`
+      :`<span class="patient-balance bal-positive">✅ À jour</span>`;
+    return`<tr onclick="openDossier('${p.id}')">
+      <td><div style="display:flex;align-items:center;gap:10px"><div class="av sm" style="background:${col}">${initials(p.prenom,p.nom)}</div><div><div style="font-weight:600">${p.prenom} ${p.nom}</div><div class="text-sm">${p.sexe==='F'?'Femme':'Homme'}</div></div></div></td>
+      <td>${age(p.ddn)}</td>
+      <td>${p.tel||'—'}</td>
+      <td class="td-muted">${lastRdv?fmtDate(lastRdv.date):'—'}</td>
+      <td class="td-muted">${nextRdv?fmtDate(nextRdv.date)+' '+nextRdv.heure:'—'}</td>
+      <td>${balHtml}</td>
+      <td><div style="display:flex;gap:6px">
+        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();editPatient('${p.id}')">✏️</button>
+        <button class="btn btn-icon btn-sm" onclick="event.stopPropagation();deletePatient('${p.id}')">🗑</button>
+      </div></td>
+    </tr>`;
+  }).join(''):`<tr><td colspan="7"><div class="empty"><div class="e-ico">👥</div>Aucun patient trouvé<br><button class="btn btn-primary" style="margin-top:12px" onclick="openPatientModal()">+ Ajouter</button></div></td></tr>`;
+}
+
+function openPatientModal(id){
+  if(id){
+    const p=DB.get('patients').find(x=>x.id===id);if(!p)return;
+    document.getElementById('m-pat-title').textContent='Modifier patient';
+    document.getElementById('pat-id').value=p.id;
+    ['prenom','nom','ddn','tel','email','adr','ant','meds','mutuelle'].forEach(f=>document.getElementById('pat-'+f).value=p[f]||'');
+    document.getElementById('pat-sexe').value=p.sexe||'H';
+    document.getElementById('pat-sang').value=p.sang||'';
+  }else{
+    document.getElementById('m-pat-title').textContent='Nouveau patient';
+    ['pat-id','pat-prenom','pat-nom','pat-ddn','pat-tel','pat-email','pat-adr','pat-ant','pat-meds','pat-mutuelle'].forEach(f=>document.getElementById(f).value='');
+    document.getElementById('pat-sexe').value='H';document.getElementById('pat-sang').value='';
+  }
+  openM('m-patient');
+}
+function editPatient(id){openPatientModal(id);}
+function savePatient(){
+  const prenom=document.getElementById('pat-prenom').value.trim();
+  const nom=document.getElementById('pat-nom').value.trim();
+  if(!prenom||!nom){toast('Nom et prénom obligatoires','⚠️');return;}
+  const patients=DB.get('patients');
+  const id=document.getElementById('pat-id').value;
+  const existing=id?patients.find(p=>p.id===id):null;
+  const obj={id:id||uid(),prenom,nom,ddn:document.getElementById('pat-ddn').value,sexe:document.getElementById('pat-sexe').value,tel:document.getElementById('pat-tel').value,email:document.getElementById('pat-email').value,adr:document.getElementById('pat-adr').value,ant:document.getElementById('pat-ant').value,meds:document.getElementById('pat-meds').value,sang:document.getElementById('pat-sang').value,mutuelle:document.getElementById('pat-mutuelle').value,odonto:existing?.odonto||{},notes:existing?.notes||'',createdAt:existing?.createdAt||today()};
+  if(id){const i=patients.findIndex(p=>p.id===id);patients[i]=obj;}else patients.push(obj);
+  DB.set('patients',patients);closeM('m-patient');toast(id?'Patient modifié ✓':'Patient ajouté ✓');refreshPage(currentPage);
+}
+function deletePatient(id){
+  confirm('Supprimer ce patient','Toutes ses données seront supprimées.','🗑',()=>{
+    DB.set('patients',DB.get('patients').filter(p=>p.id!==id));
+    DB.set('rdvs',DB.get('rdvs').filter(r=>r.patientId!==id));
+    DB.set('transactions',DB.get('transactions').filter(t=>t.patientId!==id));
+    toast('Patient supprimé');refreshPage(currentPage);
+  });
+}
+
+/* ══════════════════ DOSSIER ══════════════════ */
+let currentPatientId=null;
+const TOOTH_SUP=[18,17,16,15,14,13,12,11,21,22,23,24,25,26,27,28];
+const TOOTH_INF=[48,47,46,45,44,43,42,41,31,32,33,34,35,36,37,38];
+const TOOTH_STATES=['sain','carie','soigne','extrait','couronne','bridge'];
+const TOOTH_ICONS={sain:'🦷',carie:'🩸',soigne:'✅',extrait:'⬜',couronne:'👑',bridge:'🔗'};
+
+function openDossier(id){
+  currentPatientId=id;
+  document.getElementById('nav-dossier').style.display='';
+  go('dossier',document.getElementById('nav-dossier'));
+  renderDossier(id);
+}
+
+function renderDossier(id){
+  const p=DB.get('patients').find(x=>x.id===id);
+  if(!p){document.getElementById('dossier-content').innerHTML='<div class="empty">Patient introuvable</div>';return;}
+  const col=avatarColor(p.id);
+  const actes=DB.get('transactions').filter(t=>t.patientId===id).sort((a,b)=>b.date.localeCompare(a.date));
+  const rdvs=DB.get('rdvs').filter(r=>r.patientId===id).sort((a,b)=>b.date.localeCompare(a.date));
+  const bal=getPatientBalance(id);
+
+  const sup=buildTeethHtml(TOOTH_SUP,p.odonto||{});
+  const inf=buildTeethHtml(TOOTH_INF,p.odonto||{});
+
+  let balSolde='';
+  if(bal.reste===0){
+    balSolde=`<div class="solde-card green"><span style="font-size:22px">✅</span><div><div style="font-weight:700;color:#166534">Compte soldé</div><div class="text-sm">Total réglé : ${fmt2(bal.verse)} DA</div></div></div>`;
+  }else{
+    const pct=bal.total>0?Math.round((bal.verse/bal.total)*100):0;
+    balSolde=`<div class="solde-card ${pct>0?'amber':'red'}">
+      <span style="font-size:22px">${pct>0?'⏳':'❌'}</span>
+      <div style="flex:1">
+        <div style="font-weight:700;color:${pct>0?'#92400E':'#991B1B'}">${pct>0?'Paiement partiel':'Impayé'} — Reste ${fmt2(bal.reste)} DA</div>
+        <div style="margin-top:4px"><div class="progress-wrap"><div class="progress-bar ${pct>60?'':'warn danger'}" style="width:${pct}%"></div></div></div>
+        <div class="text-sm" style="margin-top:2px">${fmt2(bal.verse)} DA versés sur ${fmt2(bal.total)} DA (${pct}%)</div>
+      </div>
+      <button class="btn btn-amber btn-sm" onclick="openActeModal('${id}')">+ Acte</button>
+    </div>`;
+  }
+
+  document.getElementById('dossier-content').innerHTML=`
+  <div class="pat-card">
+    <div class="pat-av" style="background:${col}">${initials(p.prenom,p.nom)}</div>
+    <div style="flex:1">
+      <div class="pat-name">${p.prenom} ${p.nom}</div>
+      <div class="pat-meta">
+        <span class="pat-m">🎂 <strong>${age(p.ddn)}</strong> (${p.ddn?fmtDate(p.ddn):'—'})</span>
+        <span class="pat-m">⚧ <strong>${p.sexe==='F'?'Femme':'Homme'}</strong></span>
+        <span class="pat-m">📞 <strong>${p.tel||'—'}</strong></span>
+        ${p.mutuelle?`<span class="pat-m">🏥 <strong>${p.mutuelle}</strong></span>`:''}
+        ${p.sang?`<span class="pat-m">🩸 <strong>${p.sang}</strong></span>`:''}
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+      <button class="btn btn-primary btn-sm" onclick="openRdvForPatient('${p.id}')">+ RDV</button>
+      <button class="btn btn-outline btn-sm" onclick="editPatient('${p.id}')">✏️ Modifier</button>
+      <button class="btn btn-outline btn-sm" onclick="openActeModal('${p.id}')">+ Acte</button>
+      <button class="btn btn-outline btn-sm" onclick="openOrdonnanceForPatient('${p.id}')">💊 Ordonnance</button>
+    </div>
+  </div>
+
+  ${balSolde}
+
+  <div class="two">
+    <div class="card">
+      <div class="card-header"><div class="card-title">Odontogramme</div><div class="text-sm">Clic = changer état</div></div>
+      <div class="odonto">
+        <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:var(--text2);margin-bottom:4px">Maxillaire supérieur</div>
+        <div class="odonto-row">${sup}</div>
+        <div class="odonto-sep">— Axe médian —</div>
+        <div class="odonto-row">${inf}</div>
+        <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:var(--text2);margin-top:8px;margin-bottom:4px">Mandibule</div>
+        <div class="odonto-legend">
+          <div class="leg"><div class="leg-dot" style="background:#E0F2FE;border:1.5px solid #0EA5E9"></div>Sain</div>
+          <div class="leg"><div class="leg-dot" style="background:var(--red-pale);border:1.5px solid var(--red)"></div>Carie</div>
+          <div class="leg"><div class="leg-dot" style="background:var(--green-pale);border:1.5px solid var(--green)"></div>Soigné</div>
+          <div class="leg"><div class="leg-dot" style="background:#F8FAFC;border:1.5px solid #CBD5E1;opacity:.6"></div>Extrait</div>
+          <div class="leg"><div class="leg-dot" style="background:var(--amber-pale);border:1.5px solid var(--amber)"></div>Couronne</div>
+          <div class="leg"><div class="leg-dot" style="background:var(--purple-pale);border:1.5px solid var(--purple)"></div>Bridge</div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Antécédents médicaux</div></div>
+      <div class="p-16" style="display:flex;flex-direction:column;gap:12px">
+        <div><div class="text-sm mb-2" style="font-weight:700;text-transform:uppercase;letter-spacing:.6px">Pathologies / Allergies</div>
+          <div style="background:#F8FAFC;border-radius:8px;padding:10px 12px;font-size:13.5px">${p.ant||'<span style="color:var(--text2)">Aucun antécédent</span>'}</div>
+        </div>
+        <div><div class="text-sm mb-2" style="font-weight:700;text-transform:uppercase;letter-spacing:.6px">Médicaments</div>
+          <div style="background:#F8FAFC;border-radius:8px;padding:10px 12px;font-size:13.5px">${p.meds||'<span style="color:var(--text2)">Aucun médicament</span>'}</div>
+        </div>
+        <div><div class="text-sm mb-2" style="font-weight:700;text-transform:uppercase;letter-spacing:.6px">Notes cliniques</div>
+          <div style="background:#F8FAFC;border-radius:8px;padding:10px 12px;font-size:13.5px;min-height:60px">${p.notes||'<span style="color:var(--text2)">Aucune note</span>'}</div>
+        </div>
+        <div><div class="text-sm mb-2" style="font-weight:700;text-transform:uppercase;letter-spacing:.6px">Plan de traitement</div>
+          <div style="background:#F0F9FF;border:1px solid #BAE6FD;border-radius:8px;padding:10px 12px;font-size:13.5px;min-height:60px;color:#0369A1">${p.plan||'<span style="color:#7DD3FC">Aucun plan défini</span>'}</div>
+          <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="openNoteModal('${p.id}')">✏️ Modifier Notes & Plan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <div class="card-header"><div class="card-title">📋 Historique des actes & paiements</div>
+        <button class="btn btn-primary btn-sm" onclick="openActeModal('${p.id}')">+ Acte</button></div>
+      <div id="dossier-actes">${actes.length?actes.map(t=>{
+        const pct=getTxPct(t);
+        const barCls=pct<30?'danger':pct<70?'warn':'';
+        return`<div style="padding:12px 16px;border-bottom:1px solid var(--border)">
+          <div style="display:flex;align-items:center;gap:8px">
+            <div style="flex:1">
+              <div style="font-weight:600;font-size:13.5px">${t.desc}</div>
+              <div class="text-sm">${fmtDate(t.date)} · ${t.mode||'—'}</div>
+            </div>
+            <div style="text-align:right;min-width:90px">
+              <div style="font-weight:700;font-size:13px">${fmt2(t.montant)} DA</div>
+              ${t.statut!=='paye'?`<div style="font-size:11px;color:var(--red)">reste ${fmt2(getTxReste(t))} DA</div>`:''}
+            </div>
+            ${payStatutBadge(t)}
+            ${t.statut!=='paye'?`<button class="btn btn-amber btn-sm" onclick="openPaymentModal('${t.id}')">💳</button>`:''}
+            <button class="btn btn-icon btn-sm" onclick="deleteTransaction('${t.id}','${p.id}')">🗑</button>
+          </div>
+          <div class="progress-wrap" style="margin-top:6px"><div class="progress-bar ${barCls}" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join(''):`<div class="empty"><div class="e-ico">📋</div>Aucun acte enregistré</div>`}
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">📅 Rendez-vous</div>
+        <button class="btn btn-primary btn-sm" onclick="openRdvForPatient('${p.id}')">+ RDV</button></div>
+      <div>${rdvs.length?rdvs.map(r=>`
+        <div class="fin-row" style="padding:12px 16px">
+          <div style="font-weight:700;color:var(--primary);width:90px;font-size:13px">${fmtDate(r.date)}<br><span style="font-size:12px">${r.heure}</span></div>
+          <div style="flex:1"><div style="font-weight:600;font-size:13.5px">${r.acte||r.type}</div><div class="text-sm">${r.duree}${r.notes?' · '+r.notes:''}</div></div>
+          <span class="badge ${r.type==='urgence'?'b-red':r.type==='controle'?'b-amber':'b-blue'}">${r.type}</span>
+          <span class="badge ${r.statut==='termine'?'b-green':r.statut==='en_cours'?'b-amber':r.statut==='annule'?'b-red':'b-gray'}">${r.statut==='termine'?'✓ Terminé':r.statut==='en_cours'?'En cours':r.statut==='annule'?'Annulé':'Prévu'}</span>
+          <button class="btn btn-ghost btn-sm" onclick="editRdv('${r.id}')">✏️</button>
+        </div>`).join(''):`<div class="empty"><div class="e-ico">📅</div>Aucun RDV</div>`}
+      </div>
+    </div>
+  </div>
+  `;
+}
+
+function buildTeethHtml(nums,odonto){
+  return nums.map(n=>{const st=odonto[n]||'sain';return`<div class="tooth ${st}" id="tooth-${n}" onclick="cycleTooth(${n})" title="#${n} — ${st}"><span class="tooth-ico">${TOOTH_ICONS[st]||'🦷'}</span><span class="tooth-n">${n}</span></div>`;}).join('');
+}
+function cycleTooth(n){
+  const patients=DB.get('patients');const p=patients.find(x=>x.id===currentPatientId);if(!p)return;
+  if(!p.odonto)p.odonto={};
+  const cur=p.odonto[n]||'sain';const next=TOOTH_STATES[(TOOTH_STATES.indexOf(cur)+1)%TOOTH_STATES.length];
+  p.odonto[n]=next;const i=patients.findIndex(x=>x.id===currentPatientId);patients[i]=p;DB.set('patients',patients);
+  const el=document.getElementById('tooth-'+n);if(el){el.className=`tooth ${next}`;el.querySelector('.tooth-ico').textContent=TOOTH_ICONS[next];el.title=`#${n} — ${next}`;}
+  toast(`Dent #${n} → ${next}`,'🦷');
+}
+function openRdvForPatient(pid){openRdvModal();document.getElementById('rdv-patient').value=pid;}
+function openNoteModal(pid){
+  const p=getPatient(pid);document.getElementById('note-patient-id').value=pid;
+  document.getElementById('note-text').value=p?.notes||'';
+  document.getElementById('note-plan').value=p?.plan||'';
+  openM('m-note');
+}
+function saveNote(){
+  const pid=document.getElementById('note-patient-id').value;
+  const txt=document.getElementById('note-text').value;
+  const plan=document.getElementById('note-plan').value;
+  const patients=DB.get('patients');const i=patients.findIndex(p=>p.id===pid);
+  if(i>=0){patients[i].notes=txt;patients[i].plan=plan;DB.set('patients',patients);}
+  closeM('m-note');toast('Notes et plan enregistrés ✓');if(currentPage==='dossier')renderDossier(pid);
+}
+function openOrdonnanceForPatient(pid){openOrdonnanceModal();document.getElementById('ord-patient').value=pid;}
+
+/* ══════════════════ ACTE MODAL (ENHANCED) ══════════════════ */
+function updateActePayCalc(){
+  const montant=Number(document.getElementById('acte-montant').value)||0;
+  const statut=document.getElementById('acte-paiement').value;
+  const partielSection=document.getElementById('acte-partiel-section');
+  const preview=document.getElementById('acte-pay-preview');
+  if(statut==='partiel'){
+    partielSection.style.display='';
+    const verse=Number(document.getElementById('acte-verse')?.value)||0;
+    const reste=Math.max(0,montant-verse);
+    document.getElementById('pb-total').textContent=fmt2(montant)+' DA';
+    document.getElementById('pb-verse').textContent=fmt2(verse)+' DA';
+    document.getElementById('pb-reste').textContent=fmt2(reste)+' DA';
+    preview.style.display='';
+  }else{
+    partielSection.style.display='none';
+    preview.style.display='none';
+  }
+}
+
+function openActeModal(pid){
+  document.getElementById('acte-id').value='';
+  document.getElementById('acte-patient-id').value=pid;
+  document.getElementById('acte-date').value=today();
+  document.getElementById('acte-lib').value='';
+  document.getElementById('acte-dents').value='';
+  document.getElementById('acte-montant').value='';
+  document.getElementById('acte-obs').value='';
+  document.getElementById('acte-paiement').value='paye';
+  document.getElementById('acte-mode').value='Espèces';
+  document.getElementById('acte-partiel-section').style.display='none';
+  document.getElementById('acte-pay-preview').style.display='none';
+  const p=getPatient(pid);
+  document.getElementById('m-acte-title').textContent='Acte — '+(p?p.prenom+' '+p.nom:'');
+  // Clean up patient selector if it exists
+  const oldSel=document.getElementById('acte-patient-sel-container');
+  if(oldSel) oldSel.remove();
+  openM('m-acte');
+}
+function openActeModalGlobal(){
+  // Open acte modal without pre-set patient — user selects from list
+  openActeModal('');
+  document.getElementById('m-acte-title').textContent='Nouvel acte';
+  const pg=document.querySelector('#m-acte .form-grid');
+  const div=document.createElement('div');div.id='acte-patient-sel-container';div.className='form-group';div.style.gridColumn='1/-1';
+  div.innerHTML='<label>Patient *</label><select id="acte-patient-sel" onchange="document.getElementById(\'acte-patient-id\').value=this.value"><option value="">— Choisir —</option>'+DB.get('patients').map(p=>`<option value="${p.id}">${p.prenom} ${p.nom}</option>`).join('')+'</select>';
+  pg.prepend(div);
+}
+
+function saveActe(){
+  const lib=document.getElementById('acte-lib').value.trim();
+  const montant=Number(document.getElementById('acte-montant').value);
+  const pid=document.getElementById('acte-patient-id').value;
+  if(!lib||!montant){toast('Acte et montant obligatoires','⚠️');return;}
+  const statut=document.getElementById('acte-paiement').value;
+  let verse=0;
+  const versements=[];
+  if(statut==='paye'){verse=montant;versements.push({id:uid(),montant,date:document.getElementById('acte-date').value,mode:document.getElementById('acte-mode').value,note:'Paiement complet'});}
+  else if(statut==='partiel'){
+    verse=Number(document.getElementById('acte-verse')?.value)||0;
+    if(verse>0)versements.push({id:uid(),montant:verse,date:document.getElementById('acte-date').value,mode:document.getElementById('acte-mode').value,note:'Versement initial'});
+  }
+  const txs=DB.get('transactions');
+  const p=getPatient(pid);
+  const dents=document.getElementById('acte-dents').value;
+  const obj={
+    id:uid(),type:'credit',
+    desc:lib+(dents?' ('+dents+')':''),
+    montant,montantVerse:verse,
+    date:document.getElementById('acte-date').value,
+    patientId:pid,statut,
+    mode:document.getElementById('acte-mode').value,
+    notes:document.getElementById('acte-obs').value,
+    versements
+  };
+  txs.push(obj);
+  DB.set('transactions',txs);
+  DB.set('transactions',txs);
+  closeM('m-acte');
+  const oldSel=document.getElementById('acte-patient-sel-container');
+  if(oldSel) oldSel.remove();
+  toast('Acte enregistré ✓');
+  if(currentPage==='dossier')renderDossier(pid||currentPatientId);
+  else refreshPage(currentPage);
+}
+function deleteTransaction(id,pid){
+  confirm('Supprimer cet acte','','🗑',()=>{
+    DB.set('transactions',DB.get('transactions').filter(t=>t.id!==id));
+    toast('Acte supprimé');
+    if(currentPage==='dossier')renderDossier(pid||currentPatientId);
+    else{renderPaiements();renderFinance();}
+  });
+}
+
+/* ══════════════════ PAYMENT MODAL ══════════════════ */
+function openPaymentModal(txId){
+  const txs=DB.get('transactions');
+  const tx=txs.find(t=>t.id===txId);
+  if(!tx)return;
+  document.getElementById('pay-tx-id').value=txId;
+  const verse=Number(tx.montantVerse)||0;
+  const reste=getTxReste(tx);
+  const pct=getTxPct(tx);
+  document.getElementById('pay-modal-reste').textContent=fmt2(reste)+' DA';
+  document.getElementById('pay-modal-sub').textContent=tx.statut==='impaye'?'Non réglé':'Reste à payer';
+  document.getElementById('pay-modal-total').textContent=fmt2(tx.montant)+' DA';
+  document.getElementById('pay-modal-paye').textContent=fmt2(verse)+' DA';
+  document.getElementById('pay-modal-pct').textContent=pct+'%';
+  document.getElementById('pay-modal-pct2').textContent=pct+'%';
+  const bar=document.getElementById('pay-progress-bar');
+  bar.style.width=pct+'%';
+  bar.className='progress-bar '+(pct<30?'danger':pct<70?'warn':'');
+  document.getElementById('pay-amount').value='';
+  document.getElementById('pay-date').value=today();
+  document.getElementById('pay-note').value='';
+  document.getElementById('pay-all-amount').textContent=fmt2(reste);
+  document.getElementById('pay-new-breakdown').style.display='none';
+  // Payment history
+  const hist=tx.versements||[];
+  document.getElementById('pay-history-list').innerHTML=hist.length?hist.map(v=>`
+    <div class="pay-entry${v.note&&v.note.includes('Migré')?'':''}" style="margin-left:10px">
+      <div style="display:flex;justify-content:space-between">
+        <span style="font-weight:600;font-size:13px">+${fmt2(v.montant)} DA</span>
+        <span class="text-sm">${fmtDate(v.date)}</span>
+      </div>
+      <div class="text-sm">${v.mode||'—'}${v.note?' · '+v.note:''}</div>
+    </div>`).join(''):`<div class="text-sm" style="color:var(--text2);font-style:italic;padding:8px 0">Aucun versement enregistré</div>`;
+  openM('m-payment');
+}
+
+function updatePaymentCalc(){
+  const txId=document.getElementById('pay-tx-id').value;
+  const txs=DB.get('transactions');
+  const tx=txs.find(t=>t.id===txId);
+  if(!tx)return;
+  const verse=Number(tx.montantVerse)||0;
+  const montant=Number(tx.montant);
+  const newVerse=Number(document.getElementById('pay-amount').value)||0;
+  const reste=Math.max(0,montant-verse-newVerse);
+  document.getElementById('pnb-total').textContent=fmt2(montant)+' DA';
+  document.getElementById('pnb-paye').textContent=fmt2(verse)+' DA';
+  document.getElementById('pnb-verse').textContent=fmt2(newVerse)+' DA';
+  document.getElementById('pnb-reste').textContent=fmt2(reste)+' DA';
+  document.getElementById('pay-new-breakdown').style.display=newVerse>0?'':'none';
+}
+
+function payAll(){
+  const txId=document.getElementById('pay-tx-id').value;
+  const txs=DB.get('transactions');
+  const tx=txs.find(t=>t.id===txId);
+  if(!tx)return;
+  const reste=getTxReste(tx);
+  document.getElementById('pay-amount').value=reste;
+  updatePaymentCalc();
+}
+
+function savePayment(){
+  const txId=document.getElementById('pay-tx-id').value;
+  const amount=Number(document.getElementById('pay-amount').value);
+  if(!amount||amount<=0){toast('Montant invalide','⚠️');return;}
+  const txs=DB.get('transactions');
+  const idx=txs.findIndex(t=>t.id===txId);
+  if(idx<0)return;
+  const tx=txs[idx];
+  const currentVerse=Number(tx.montantVerse)||0;
+  const newTotal=currentVerse+amount;
+  const reste=Number(tx.montant)-newTotal;
+  if(amount>getTxReste(tx)){toast('Montant supérieur au reste dû !','⚠️');return;}
+  if(!tx.versements)tx.versements=[];
+  tx.versements.push({id:uid(),montant:amount,date:document.getElementById('pay-date').value,mode:document.getElementById('pay-mode').value,note:document.getElementById('pay-note').value});
+  tx.montantVerse=newTotal;
+  tx.statut=reste<=0?'paye':newTotal>0?'partiel':'impaye';
+  txs[idx]=tx;
+  DB.set('transactions',txs);
+  closeM('m-payment');
+  toast(reste<=0?'Paiement intégral enregistré ✓':'Versement de '+fmt2(amount)+' DA enregistré ✓','💳');
+  if(currentPage==='dossier')renderDossier(tx.patientId);
+  else{renderPayStats();renderPaiements();renderDashboard&&renderDashboard();}
+}
+
+/* ══════════════════ PAIEMENTS PAGE ══════════════════ */
+function renderPayStats(){
+  const txs=DB.get('transactions').filter(t=>t.type==='credit');
+  const totalMontant=txs.reduce((s,t)=>s+Number(t.montant),0);
+  const totalVerse=txs.reduce((s,t)=>s+(Number(t.montantVerse)||0),0);
+  const impaye=txs.filter(t=>t.statut==='impaye').reduce((s,t)=>s+getTxReste(t),0);
+  const partiel=txs.filter(t=>t.statut==='partiel').reduce((s,t)=>s+getTxReste(t),0);
+  const nbImp=txs.filter(t=>t.statut==='impaye').length;
+  const nbPart=txs.filter(t=>t.statut==='partiel').length;
+  document.getElementById('pay-stats').innerHTML=`
+    <div class="stat"><div class="stat-bar" style="background:var(--green)"></div><div class="stat-ico">💰</div><div class="stat-label">Total encaissé</div><div class="stat-num">${fmt2(totalVerse)}</div><div class="stat-sub">DA versés</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--red)"></div><div class="stat-ico">❌</div><div class="stat-label">Impayés</div><div class="stat-num">${fmt2(impaye)}</div><div class="stat-sub">DA · ${nbImp} acte${nbImp>1?'s':''}</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--amber)"></div><div class="stat-ico">⏳</div><div class="stat-label">Partiels</div><div class="stat-num">${fmt2(partiel)}</div><div class="stat-sub">DA restants · ${nbPart} acte${nbPart>1?'s':''}</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--purple)"></div><div class="stat-ico">📊</div><div class="stat-label">Taux recouvrement</div><div class="stat-num">${totalMontant>0?Math.round((totalVerse/totalMontant)*100):0}%</div><div class="stat-sub">du total facturé</div></div>
+  `;
+}
+
+function renderPaiements(){
+  const q=(document.getElementById('pay-search')?.value||'').toLowerCase();
+  const filter=document.getElementById('pay-filter')?.value||'all';
+  let txs=DB.get('transactions').filter(t=>t.type==='credit');
+  if(filter!=='all')txs=txs.filter(t=>t.statut===filter);
+  if(q)txs=txs.filter(t=>{const p=getPatient(t.patientId);return(t.desc+(p?p.prenom+' '+p.nom:'')).toLowerCase().includes(q);});
+  txs=txs.sort((a,b)=>{
+    const order={impaye:0,partiel:1,paye:2};
+    return(order[a.statut]??3)-(order[b.statut]??3)||b.date.localeCompare(a.date);
+  });
+  document.getElementById('pay-count').textContent=txs.length+' acte'+(txs.length>1?'s':'');
+  if(!txs.length){
+    document.getElementById('pay-list').innerHTML='<div class="empty"><div class="e-ico">💳</div>Aucune transaction trouvée</div>';
+    return;
+  }
+  document.getElementById('pay-list').innerHTML=txs.map(t=>{
+    const p=t.patientId?getPatient(t.patientId):null;
+    const pct=getTxPct(t);
+    const reste=getTxReste(t);
+    const barCls=pct<30?'danger':pct<70?'warn':'';
+    return`<div style="padding:14px 20px;border-bottom:1px solid var(--border);transition:background .12s" onmouseover="this.style.background='#F8FAFC'" onmouseout="this.style.background=''">
+      <div style="display:flex;align-items:center;gap:12px">
+        ${p?`<div class="av sm" style="background:${avatarColor(p.id)};cursor:pointer" onclick="openDossier('${p.id}')" title="Ouvrir le dossier">${initials(p.prenom,p.nom)}</div>`:'<div class="av sm" style="background:#94A3B8">?</div>'}
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.desc}</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:2px">
+            ${p?`<span class="text-sm" style="cursor:pointer;text-decoration:underline;text-underline-offset:2px" onclick="openDossier('${p.id}')">${p.prenom} ${p.nom}</span>`:'<span class="text-sm">—</span>'}
+            <span class="text-sm">·</span>
+            <span class="text-sm">${fmtDate(t.date)}</span>
+            <span class="text-sm">·</span>
+            <span class="text-sm">${t.mode||'—'}</span>
+          </div>
+        </div>
+        <div style="text-align:right;min-width:110px">
+          <div style="font-weight:700;font-size:14px">${fmt2(t.montant)} DA</div>
+          ${t.statut!=='paye'?`<div style="font-size:11.5px;color:var(--red);font-weight:600">Reste: ${fmt2(reste)} DA</div>`:`<div style="font-size:11.5px;color:var(--green)">Soldé ✓</div>`}
+        </div>
+        <div style="min-width:160px;text-align:center">${payStatutBadge(t)}</div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          ${t.statut!=='paye'?`<button class="btn btn-amber btn-sm" onclick="openPaymentModal('${t.id}')">💳 Encaisser</button>`:'<span style="font-size:11px;color:var(--green);padding:4px 8px">✅ Soldé</span>'}
+          <button class="btn btn-icon btn-sm" onclick="deleteTransaction('${t.id}',null)" title="Supprimer">🗑</button>
+        </div>
+      </div>
+      <div style="margin-top:8px;display:flex;align-items:center;gap:8px">
+        <div class="progress-wrap" style="flex:1;margin:0"><div class="progress-bar ${barCls}" style="width:${pct}%"></div></div>
+        <span class="text-sm" style="white-space:nowrap">${fmt2(Number(t.montantVerse)||0)} / ${fmt2(t.montant)} DA (${pct}%)</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+/* ══════════════════ FINANCE ══════════════════ */
+function renderFinStats(){
+  const txs=DB.get('transactions');
+  const recM=txs.filter(t=>t.type==='credit'&&t.date>=firstOfMonth()).reduce((s,t)=>s+(Number(t.montantVerse)||0),0);
+  const depM=txs.filter(t=>t.type==='debit'&&t.date>=firstOfMonth()).reduce((s,t)=>s+Number(t.montant),0);
+  const imp=txs.filter(t=>t.type==='credit'&&(t.statut==='impaye'||t.statut==='partiel')).reduce((s,t)=>s+getTxReste(t),0);
+  document.getElementById('fin-stats').innerHTML=`
+    <div class="stat"><div class="stat-bar" style="background:var(--green)"></div><div class="stat-ico">💰</div><div class="stat-label">Encaissé ce mois</div><div class="stat-num">${fmt2(recM)}</div><div class="stat-sub">DA reçus</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--red)"></div><div class="stat-ico">📉</div><div class="stat-label">Créances restantes</div><div class="stat-num">${fmt2(imp)}</div><div class="stat-sub">DA à encaisser</div></div>
+    <div class="stat"><div class="stat-bar" style="background:var(--amber)"></div><div class="stat-ico">📤</div><div class="stat-label">Dépenses ce mois</div><div class="stat-num">${fmt2(depM)}</div><div class="stat-sub">DA charges</div></div>
+  `;
+}
+function renderFinance(){
+  const filter=document.getElementById('fin-filter')?.value||'all';
+  let txs=DB.get('transactions').sort((a,b)=>b.date.localeCompare(a.date));
+  if(filter==='credit')txs=txs.filter(t=>t.type==='credit');
+  if(filter==='debit')txs=txs.filter(t=>t.type==='debit');
+  if(filter==='impaye')txs=txs.filter(t=>t.statut==='impaye'||t.statut==='partiel');
+  document.getElementById('fin-list').innerHTML=txs.length?txs.map(t=>{
+    const p=t.patientId?getPatient(t.patientId):null;
+    const sc=t.statut==='paye'?'b-green':t.statut==='impaye'?'b-red':'b-amber';
+    const verse=Number(t.montantVerse)||0;
+    return`<div class="fin-row">
+      <span style="font-size:18px">${t.type==='credit'?'💚':'🔴'}</span>
+      <div class="fin-acte">${t.desc}</div>
+      <div class="fin-pat">${p?p.prenom+' '+p.nom:'—'}</div>
+      <div class="fin-date">${fmtDate(t.date)}</div>
+      <div style="min-width:120px;text-align:right">
+        <div class="fin-amt ${t.type==='credit'?'fin-cr':'fin-db'}">${t.type==='credit'?'+':'−'}${fmt2(t.montant)} DA</div>
+        ${t.type==='credit'&&t.statut!=='paye'?`<div style="font-size:11px;color:var(--text2)">versé: ${fmt2(verse)} DA</div>`:''}
+      </div>
+      <span class="badge ${sc}">${t.statut==='paye'?'Payé':t.statut==='impaye'?'Impayé':'Partiel'}</span>
+      ${t.type==='credit'&&t.statut!=='paye'?`<button class="btn btn-amber btn-sm" onclick="openPaymentModal('${t.id}')">💳</button>`:''}
+      <button class="btn btn-icon btn-sm" onclick="deleteTransaction('${t.id}',null)">🗑</button>
+    </div>`;
+  }).join(''):`<div class="empty"><div class="e-ico">💰</div>Aucune transaction</div>`;
+}
+
+function openFactureModal(){
+  const sel=document.getElementById('fac-patient');
+  sel.innerHTML='<option value="">— Optionnel —</option>';
+  DB.get('patients').forEach(p=>{sel.innerHTML+=`<option value="${p.id}">${p.prenom} ${p.nom}</option>`;});
+  document.getElementById('fac-date').value=today();
+  document.getElementById('fac-desc').value='';
+  document.getElementById('fac-montant').value='';
+  openM('m-facture');
+}
+function saveFacture(){
+  const desc=document.getElementById('fac-desc').value.trim();
+  const montant=Number(document.getElementById('fac-montant').value);
+  if(!desc||!montant){toast('Description et montant requis','⚠️');return;}
+  const statut=document.getElementById('fac-statut').value;
+  const txs=DB.get('transactions');
+  const verse=statut==='paye'?montant:0;
+  txs.push({id:uid(),type:document.getElementById('fac-type').value,desc,montant,montantVerse:verse,date:document.getElementById('fac-date').value,patientId:document.getElementById('fac-patient').value,statut,mode:'—',versements:verse>0?[{id:uid(),montant:verse,date:document.getElementById('fac-date').value,mode:'—',note:'Ajout manuel'}]:[]});
+  DB.set('transactions',txs);closeM('m-facture');toast('Transaction enregistrée ✓');renderFinStats();renderFinance();
+}
+
+/* ══════════════════ STOCK ══════════════════ */
+function renderStock(){
+  const stocks=DB.get('stocks');
+  const alerts=stocks.filter(s=>s.qty<=s.seuil).length;
+  document.getElementById('stock-alert-badge').innerHTML=alerts?`<span class="badge b-red">⚠️ ${alerts} alerte${alerts>1?'s':''}</span>`:'<span class="badge b-green">✓ Stock OK</span>';
+  document.getElementById('badge-stock').style.display=alerts?'':'none';
+  document.getElementById('stock-tbody').innerHTML=stocks.length?stocks.map(s=>{
+    const pct=Math.min(100,Math.round((s.qty/Math.max(s.seuil*2,1))*100));
+    const clr=s.qty<=s.seuil/2?'var(--red)':s.qty<=s.seuil?'var(--amber)':'var(--green)';
+    const st=s.qty<=s.seuil/2?'b-red':s.qty<=s.seuil?'b-amber':'b-green';
+    const stTxt=s.qty<=s.seuil/2?'Critique':s.qty<=s.seuil?'Faible':'OK';
+    return`<tr>
+      <td style="font-weight:600">${s.nom}</td>
+      <td><span class="badge b-blue" style="font-size:11px">${s.cat}</span></td>
+      <td><b>${s.qty}</b> ${s.unit}(s)</td>
+      <td class="td-muted">≤ ${s.seuil} ${s.unit}(s)</td>
+      <td><div style="display:flex;flex-direction:column;gap:3px"><span class="badge ${st}" style="font-size:11px">${stTxt}</span><div class="stock-progress"><div class="stock-bar" style="width:${pct}%;background:${clr}"></div></div></div></td>
+      <td><div style="display:flex;gap:6px">
+        <button class="btn btn-ghost btn-sm" onclick="adjustStock('${s.id}',1)">+</button>
+        <button class="btn btn-ghost btn-sm" onclick="adjustStock('${s.id}',-1)">−</button>
+        <button class="btn btn-ghost btn-sm" onclick="editStock('${s.id}')">✏️</button>
+        <button class="btn btn-icon btn-sm" onclick="deleteStock('${s.id}')">🗑</button>
+      </div></td>
+    </tr>`;
+  }).join(''):`<tr><td colspan="6"><div class="empty"><div class="e-ico">📦</div>Aucun article</div></td></tr>`;
+}
+function adjustStock(id,delta){
+  const s=DB.get('stocks');const i=s.findIndex(x=>x.id===id);if(i<0)return;
+  s[i].qty=Math.max(0,s[i].qty+delta);DB.set('stocks',s);renderStock();
+}
+function openStockModal(id){
+  if(id){
+    const s=DB.get('stocks').find(x=>x.id===id);if(!s)return;
+    document.getElementById('m-stock-title').textContent='Modifier article';
+    document.getElementById('stk-id').value=s.id;
+    document.getElementById('stk-nom').value=s.nom;
+    document.getElementById('stk-cat').value=s.cat;
+    document.getElementById('stk-unit').value=s.unit;
+    document.getElementById('stk-qty').value=s.qty;
+    document.getElementById('stk-seuil').value=s.seuil;
+  }else{
+    document.getElementById('m-stock-title').textContent='Ajouter un article';
+    ['stk-id','stk-nom'].forEach(f=>document.getElementById(f).value='');
+    document.getElementById('stk-qty').value=0;document.getElementById('stk-seuil').value=3;
+  }
+  openM('m-stock');
+}
+function editStock(id){openStockModal(id);}
+function saveStock(){
+  const nom=document.getElementById('stk-nom').value.trim();if(!nom){toast('Nom requis','⚠️');return;}
+  const stocks=DB.get('stocks');const id=document.getElementById('stk-id').value;
+  const obj={id:id||uid(),nom,cat:document.getElementById('stk-cat').value,unit:document.getElementById('stk-unit').value,qty:Number(document.getElementById('stk-qty').value),seuil:Number(document.getElementById('stk-seuil').value)};
+  if(id){const i=stocks.findIndex(s=>s.id===id);stocks[i]=obj;}else stocks.push(obj);
+  DB.set('stocks',stocks);closeM('m-stock');toast(id?'Article modifié ✓':'Article ajouté ✓');renderStock();
+}
+function deleteStock(id){confirm('Supprimer cet article','','🗑',()=>{DB.set('stocks',DB.get('stocks').filter(s=>s.id!==id));toast('Article supprimé');renderStock();});}
+
+/* ══════════════════ CONFIG ══════════════════ */
+function loadConfig(){
+  const cfg=DB.getObj('config');
+  document.getElementById('cfg-nom').value=cfg.nom||'';
+  document.getElementById('cfg-praticien').value=cfg.praticien||'';
+  document.getElementById('cfg-spec').value=cfg.spec||'';
+  document.getElementById('cfg-tel').value=cfg.tel||'';
+  document.getElementById('cfg-adr').value=cfg.adr||'';
+}
+function saveConfig(){
+  const cfg={nom:document.getElementById('cfg-nom').value,praticien:document.getElementById('cfg-praticien').value,spec:document.getElementById('cfg-spec').value,tel:document.getElementById('cfg-tel').value,adr:document.getElementById('cfg-adr').value};
+  DB.setObj('config',cfg);applyConfig();toast('Paramètres enregistrés ✓');
+}
+function applyConfig(){
+  const cfg=DB.getObj('config');const n=cfg.praticien||'Mon Cabinet';
+  document.getElementById('sb-name').textContent=n;
+  document.getElementById('sb-role').textContent=cfg.spec||'Chirurgien-dentiste';
+  document.getElementById('sb-av').textContent=(n.split(' ').map(x=>x[0]||'').join('').slice(0,2).toUpperCase())||'DC';
+}
+function confirmReset(){
+  confirm('Réinitialiser toutes les données','ATTENTION : Toutes les données de ce compte seront supprimées définitivement.','⚠️',()=>{
+    const prefix=window._userPrefix||'dc_';
+    ['patients','rdvs','transactions','stocks','config'].forEach(k=>localStorage.removeItem(prefix+k));
+    toast('Données réinitialisées');setTimeout(()=>location.reload(),1500);
+  });
+}
+function exportFinancePDF(){
+  const txs=DB.get('transactions');
+  const cfg=DB.getObj('config');
+  const rows=txs.map(t=>{
+    const p=t.patientId?getPatient(t.patientId):null;
+    return`<tr><td>${fmtDate(t.date)}</td><td>${t.desc}</td><td>${p?p.prenom+' '+p.nom:'—'}</td><td>${t.type==='credit'?'+':'-'}${fmt2(t.montant)} DA</td><td>${t.statut}</td></tr>`;
+  }).join('');
+  const win=window.open('','_blank');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Rapport Financier — ${cfg.nom||'Cabinet'}</title><style>body{font-family:Arial,sans-serif;font-size:12px;padding:20px}h1{font-size:18px;border-bottom:2px solid #0EA5E9;padding-bottom:8px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{padding:8px 10px;border:1px solid #ddd;text-align:left}th{background:#0EA5E9;color:white}tr:nth-child(even){background:#f8f9fa}.meta{color:#666;margin-bottom:12px;font-size:11px}</style></head><body><h1>🦷 ${cfg.nom||'Cabinet Dentaire'} — Rapport Financier</h1><div class="meta">Exporté le ${new Date().toLocaleDateString('fr-FR')} · Dr. ${cfg.praticien||'—'}</div><table><thead><tr><th>Date</th><th>Description</th><th>Patient</th><th>Montant</th><th>Statut</th></tr></thead><tbody>${rows}</tbody></table></body></html>`);
+  win.document.close();
+  win.print();
+}
+
+/* ══ GLOBAL SEARCH ══ */
+function openGlobalSearch(){
+  const modal=document.getElementById('m-gsearch');
+  if(modal){modal.classList.add('open');document.getElementById('gs-input').value='';document.getElementById('gs-results').innerHTML='';document.getElementById('gs-input').focus();}
+}
+function runGlobalSearch(){
+  const q=(document.getElementById('gs-input')?.value||'').toLowerCase().trim();
+  if(!q){document.getElementById('gs-results').innerHTML='';return;}
+  const patients=DB.get('patients').filter(p=>(p.prenom+' '+p.nom+p.tel).toLowerCase().includes(q));
+  const txs=DB.get('transactions').filter(t=>{const p=t.patientId?getPatient(t.patientId):null;return(t.desc+(p?p.prenom+' '+p.nom:'')).toLowerCase().includes(q);});
+  let html='';
+  if(patients.length){
+    html+=`<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--text2);padding:10px 14px 4px">Patients (${patients.length})</div>`;
+    html+=patients.slice(0,4).map(p=>`<div class="gs-item" onclick="closeM('m-gsearch');openDossier('${p.id}')">
+      <div class="av sm" style="background:${avatarColor(p.id)}">${initials(p.prenom,p.nom)}</div>
+      <div><div style="font-weight:600">${p.prenom} ${p.nom}</div><div class="text-sm">${p.tel||'—'} · ${age(p.ddn)}</div></div>
+      <span class="badge b-blue" style="margin-left:auto">Dossier →</span>
+    </div>`).join('');
+  }
+  if(txs.length){
+    html+=`<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--text2);padding:10px 14px 4px">Actes & Paiements (${txs.length})</div>`;
+    html+=txs.slice(0,4).map(t=>{const p=t.patientId?getPatient(t.patientId):null;return`<div class="gs-item" onclick="closeM('m-gsearch');${t.statut!=='paye'?`openPaymentModal('${t.id}')`:`go('finance',null)`}">
+      <span style="font-size:20px">${t.statut==='paye'?'✅':t.statut==='partiel'?'⏳':'❌'}</span>
+      <div><div style="font-weight:600">${t.desc}</div><div class="text-sm">${p?p.prenom+' '+p.nom:'—'} · ${fmt2(t.montant)} DA</div></div>
+      <span class="badge ${t.statut==='paye'?'b-green':t.statut==='partiel'?'b-amber':'b-red'}" style="margin-left:auto">${t.statut}</span>
+    </div>`;}).join('');
+  }
+  if(!patients.length&&!txs.length)html='<div class="empty" style="padding:24px">Aucun résultat pour « '+q+' »</div>';
+  document.getElementById('gs-results').innerHTML=html;
+}
+
+/* ══ PRINT RECEIPT ══ */
+function printReceipt(txId){
+  const tx=DB.get('transactions').find(t=>t.id===txId);if(!tx)return;
+  const p=tx.patientId?getPatient(tx.patientId):null;
+  const cfg=DB.getObj('config');
+  const win=window.open('','_blank');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Reçu</title><style>
+    body{font-family:Arial,sans-serif;font-size:13px;max-width:380px;margin:0 auto;padding:24px}
+    .center{text-align:center}.sep{border:none;border-top:1px dashed #999;margin:12px 0}
+    .row{display:flex;justify-content:space-between;padding:4px 0}
+    .total{font-weight:bold;font-size:15px;border-top:2px solid #000;padding-top:8px;margin-top:4px}
+    h2{font-size:20px;margin:0}.sub{color:#666;font-size:12px}
+  </style></head><body>
+    <div class="center"><h2>🦷 ${cfg.nom||'Cabinet Dentaire'}</h2><div class="sub">Dr. ${cfg.praticien||'—'} · ${cfg.tel||''}</div><div class="sub">${cfg.adr||''}</div></div>
+    <hr class="sep">
+    <div><b>Reçu de paiement</b></div>
+    <div class="sub">Date : ${fmtDate(tx.date)}</div>
+    <div class="sub">Patient : ${p?p.prenom+' '+p.nom:'—'}</div>
+    <hr class="sep">
+    <div class="row"><span>${tx.desc}</span><span>${fmt2(tx.montant)} DA</span></div>
+    <hr class="sep">
+    <div class="row"><span>Versé</span><span>${fmt2(tx.montantVerse||0)} DA</span></div>
+    <div class="row"><span>Reste</span><span>${fmt2(getTxReste(tx))} DA</span></div>
+    <div class="row total"><span>STATUT</span><span>${tx.statut==='paye'?'✅ SOLDÉ':tx.statut==='partiel'?'⏳ PARTIEL':'❌ IMPAYÉ'}</span></div>
+    <hr class="sep">
+    <div class="center sub">Merci de votre confiance</div>
+  </body></html>`);
+  win.document.close();win.print();
+}
+
+/* ══ KEYBOARD SHORTCUTS ══ */
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'||e.target.tagName==='SELECT')return;
+  if(e.key==='Escape'){document.querySelectorAll('.overlay.open').forEach(o=>o.classList.remove('open'));}
+  if(e.ctrlKey||e.metaKey){
+    if(e.key==='k'){e.preventDefault();openGlobalSearch();}
+    if(e.key==='n'){e.preventDefault();openRdvModal();}
+    if(e.key==='p'){e.preventDefault();openPatientModal();}
+  }
+  if(e.key==='1')go('dashboard',document.querySelectorAll('.sb-item')[0]);
+  if(e.key==='2')go('agenda',document.querySelectorAll('.sb-item')[1]);
+  if(e.key==='3')go('patients',document.querySelectorAll('.sb-item')[2]);
+});
+
+/* ══ LOGOUT ══ */
+function confirmLogout(){
+  confirm('Se déconnecter','Vous serez redirigé vers l\'écran de connexion.','🚪',()=>{
+    window._appStarted=false;
+    if(window._fbSignOut) window._fbSignOut();
+    else { document.getElementById('login-screen').style.display='flex'; document.getElementById('app-shell').style.display='none'; }
+  });
+}
+
+/* ══════════════════ INIT ══════════════════ */
+/* L'app démarre via onAuthStateChanged (Firebase) — pas directement ici */
+const now=new Date();
+document.getElementById('today-str').textContent=now.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+
+/* Fallback si Firebase n'est pas encore configuré (mode dev sans clés) */
+if(location.hostname==='localhost'||location.hostname==='127.0.0.1'){
+  window._userPrefix='dc_dev_';
+  document.getElementById('login-screen').style.display='none';
+  document.getElementById('app-shell').style.display='flex';
+  window._appStarted=true;
+  window._updateToFirebase = (col, val) => localStorage.setItem('dc_dev_'+col, JSON.stringify(val));
+  const collections = ['patients', 'rdvs', 'transactions', 'stocks', 'config', 'ordonnances'];
+  collections.forEach(col => {
+    try {
+      window._dbCache[col] = JSON.parse(localStorage.getItem('dc_dev_'+col)) || (col === 'config' ? {} : []);
+    } catch(e) {
+      window._dbCache[col] = (col === 'config' ? {} : []);
+    }
+  });
+  seedIfEmpty();applyConfig();renderDashboard();
+}
+/* ══════════════════ ORDONNANCES ══════════════════ */
+function renderOrdonnances(){
+  const q=(document.getElementById('ord-search')?.value||'').toLowerCase();
+  const all=DB.get('ordonnances').filter(o=>{const p=getPatient(o.patientId);return(o.content+(p?p.prenom+' '+p.nom:'')).toLowerCase().includes(q);});
+  document.getElementById('ord-tbody').innerHTML=all.length?all.map(o=>{
+    const p=getPatient(o.patientId);
+    return`<tr>
+      <td><div style="font-weight:600">${p?p.prenom+' '+p.nom:'?'}</div></td>
+      <td>${fmtDate(o.date)}</td>
+      <td class="text-sm" style="max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${o.content}</td>
+      <td><div style="display:flex;gap:6px">
+        <button class="btn btn-outline btn-sm" onclick="printOrdonnance('${o.id}')">🖨️</button>
+        <button class="btn btn-ghost btn-sm" onclick="editOrdonnance('${o.id}')">✏️</button>
+        <button class="btn btn-icon btn-sm" onclick="deleteOrdonnance('${o.id}')">🗑</button>
+      </div></td>
+    </tr>`;
+  }).join(''):'<tr><td colspan="4"><div class="empty">Aucune ordonnance</div></td></tr>';
+}
+function openOrdonnanceModal(id){
+  const sel=document.getElementById('ord-patient');
+  sel.innerHTML='<option value="">— Choisir —</option>'+DB.get('patients').map(p=>`<option value="${p.id}">${p.prenom} ${p.nom}</option>`).join('');
+  if(id){
+    const o=DB.get('ordonnances').find(x=>x.id===id);
+    document.getElementById('m-ord-title').textContent='Modifier ordonnance';
+    document.getElementById('ord-id').value=o.id;
+    document.getElementById('ord-patient').value=o.patientId;
+    document.getElementById('ord-content').value=o.content;
+    document.getElementById('ord-date').value=o.date;
+  }else{
+    document.getElementById('m-ord-title').textContent='Nouvelle ordonnance';
+    document.getElementById('ord-id').value='';
+    document.getElementById('ord-content').value='';
+    document.getElementById('ord-date').value=today();
+  }
+  openM('m-ordonnance');
+}
+function editOrdonnance(id){openOrdonnanceModal(id);}
+function saveOrdonnance(){
+  const pid=document.getElementById('ord-patient').value;
+  const content=document.getElementById('ord-content').value.trim();
+  if(!pid||!content){toast('Patient et contenu requis','⚠️');return;}
+  const ords=DB.get('ordonnances');
+  const id=document.getElementById('ord-id').value;
+  const obj={id:id||uid(),patientId:pid,content,date:document.getElementById('ord-date').value};
+  if(id){const i=ords.findIndex(o=>o.id===id);ords[i]=obj;}else ords.push(obj);
+  DB.set('ordonnances',ords);closeM('m-ordonnance');toast('Ordonnance enregistrée ✓');renderOrdonnances();
+}
+function deleteOrdonnance(id){confirm('Supprimer cette ordonnance','','🗑',()=>{DB.set('ordonnances',DB.get('ordonnances').filter(o=>o.id!==id));toast('Supprimé');renderOrdonnances();});}
+function printOrdonnance(id){
+  const o=DB.get('ordonnances').find(x=>x.id===id);if(!o)return;
+  const p=getPatient(o.patientId);
+  const cfg=DB.getObj('config');
+  const win=window.open('','_blank');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Ordonnance</title><style>
+    body{font-family:'Times New Roman',serif;padding:50px;max-width:800px;margin:0 auto}
+    .header{border-bottom:2px solid #000;padding-bottom:10px;margin-bottom:40px;display:flex;justify-content:space-between}
+    .doctor{font-weight:bold;font-size:18px}
+    .date{text-align:right}
+    .patient{margin-bottom:40px;font-size:16px}
+    .content{font-size:16px;white-space:pre-wrap;min-height:400px;line-height:1.6}
+    .footer{margin-top:50px;text-align:right;font-weight:bold}
+  </style></head><body>
+    <div class="header"><div class="doctor">Dr. ${cfg.praticien||'—'}<br><span style="font-size:14px;font-weight:normal">${cfg.spec||''}</span></div><div class="date">Le ${fmtDate(o.date)}</div></div>
+    <div class="patient"><b>Patient :</b> ${p?p.prenom+' '+p.nom:'—'}${p?.ddn?' ('+age(p.ddn)+')':''}</div>
+    <div style="font-size:24px;font-weight:bold;text-align:center;margin-bottom:30px;text-decoration:underline">ORDONNANCE</div>
+    <div class="content">${o.content}</div>
+    <div class="footer">Signature & Cachet</div>
+  </body></html>`);
+  win.document.close();win.print();
+}
+</script>
+</body>
+</html>
